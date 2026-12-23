@@ -1,6 +1,8 @@
 import * as db from './db.js';
 import * as S from './scheduler.js';
 import { importFile, openPdf, loadZip, ACCEPT } from './importers.js';
+import { SHARED_SETTINGS, SYNCED } from './merge.js';
+import * as remote from './sync.js';
 
 // ---------- helpers ----------
 const $app = document.getElementById('app');
@@ -86,7 +88,7 @@ function applyTheme() {
   document.querySelector('meta[name=theme-color]').content = isDark() ? '#2c2c2c' : '#f5f5f5';
 }
 darkQuery.addEventListener('change', applyTheme);
-async function saveSettings(patch) { settings = { ...settings, ...patch }; await db.put('kv', settings); applyTheme(); }
+async function saveSettings(patch) { settings = { ...settings, ...patch, ...(SHARED_SETTINGS.some((k) => k in patch) && { sharedMod: Date.now() }) }; await db.put('kv', settings); applyTheme(); }
 
 function coveredSet(bookId) {
   const s = new Set();
@@ -104,6 +106,7 @@ const route = safe(async () => {
   document.querySelectorAll('dialog').forEach((d) => d.close());
   await load();
   if (mine !== routeId) return;
+  syncSoon();
   navigator.setAppBadge?.(S.queue(cards, today()).length).catch(() => {});
   const [name = '', arg] = location.hash.replace(/^#\/?/, '').split('/');
   const book = bookOf(arg);
@@ -125,8 +128,10 @@ addEventListener('hashchange', route);
 function page(active, content, ...bottom) {
   const tab = (hash, label) => h('a', { href: hash, 'aria-current': active === label ? 'page' : null }, label);
   $app.replaceChildren(
-    h('nav', { class: 'tabs' }, tab('#/', 'Decks'), tab('#/browse', 'Browse'), tab('#/stats', 'Stats'), tab('#/settings', 'Settings')),
+    h('nav', { class: 'tabs' }, tab('#/', 'Decks'), tab('#/browse', 'Browse'), tab('#/stats', 'Stats'), tab('#/settings', 'Settings'),
+      h('button', { id: 'sync', onclick: () => (syncing.on ? runSync(true) : openSyncSettings()) }, 'Sync')),
     h('main', {}, content), bottom.length ? h('div', { class: 'bottombar' }, bottom) : '');
+  showSync();
 }
 const num = (n, cls) => h('td', { class: `num ${n ? cls : 'zero'}` }, String(n));
 
@@ -440,7 +445,7 @@ const adaptCss = (css) => css.replace(/:root\b/g, ':host').replace(/(^|[\s,{}>])
 /** Shows page n of a book inside `stage`. */
 async function openBook(book, stage, onJump) {
   const content = await db.get('contents', book.id);
-  if (!content) throw new Error('This file is missing its contents. Delete it and add it again');
+  if (!content) throw new Error(syncing.on ? 'This file has not reached this device yet. Go back and press Sync' : 'This file is missing its contents. Delete it and add it again');
   let job = 0, task = null;
 
   if (content.pdf) {
@@ -589,7 +594,7 @@ async function readView(book, mine) {
     clearTimeout(dwell);
     if (mine === routeId) dwell = setTimeout(markRead, DWELL);
   });
-  const jump = (p, anchor) => { n = p; book.pos = n; db.put('books', book).catch(fail); draw(anchor); };
+  const jump = (p, anchor) => { n = p; book.pos = n; book.posMod = Date.now(); db.put('books', book).catch(fail); draw(anchor); };
   const next = () => { markRead(); if (n < book.total) jump(n + 1); };
   const prev = () => { if (n > 1) jump(n - 1); };
   state.redraw = () => draw();
@@ -612,7 +617,7 @@ function addDialog(book, done, leaving = false) {
     if (dup) { err.textContent = `Pages ${S.fmtRange(dup)} are already in revision`; return; }
     const made = ranges.map(([from, to]) => S.newCard({ id: uid(), bookId: book.id, from, to }, o, today()));
     const end = Math.max(...ranges.map((r) => r[1]));
-    const next = { ...book, read: [], pos: Math.min(book.total, Math.max(end + 1, book.pos)) };
+    const next = { ...book, read: [], pos: Math.min(book.total, Math.max(end + 1, book.pos)), posMod: Date.now() };
     await db.write(['books', 'cards'], (tx) => { tx.books.put(next); made.forEach((c) => tx.cards.put(c)); });
     Object.assign(book, next);
     cards.push(...made);
@@ -776,12 +781,13 @@ function settingsView() {
       h('button', { class: 'primary', onclick: safe(async () => {
         const v = ed.value();
         await db.write(['kv', 'cards'], (tx) => {
-          tx.kv.put({ ...settings, ...v });
+          tx.kv.put({ ...settings, ...v, sharedMod: Date.now() });
           if (move.checked) cards.filter((c) => optsOf(bookOf(c.bookId)) === settings).forEach((c) => tx.cards.put(S.reschedule(c, v)));
         });
         await load(); toast('Saved');
       }) }, 'Save steps'),
       h('p', { class: 'muted small' }, 'A deck or a file can have its own steps: use the ⚙ next to it.')),
+    syncSection(),
     h('section', { class: 'box' }, h('h2', {}, 'Reading'),
       field('Theme', theme),
       h('label', { class: 'check' }, invert, h('span', {}, 'Darken PDF pages in dark theme')),
@@ -791,8 +797,99 @@ function settingsView() {
       h('p', { class: 'muted small' }, 'Downloads a calendar file. Open it once, and your phone or computer calendar reminds you every day.'),
       h('div', { class: 'row' }, time, h('button', { onclick: () => reminder(time.value || '20:00') }, 'Get reminder'))),
     h('section', { class: 'box' }, h('h2', {}, 'Backup'),
-      h('p', { class: 'muted small' }, 'Books and progress are stored only in this browser. Clearing site data deletes them, so save a backup now and then. Use the same file to move to another device.'),
+      h('p', { class: 'muted small' }, 'Without sync, books and progress are stored only in this browser, and clearing site data deletes them. Save a backup now and then. Sync details are not part of the backup.'),
       h('div', { class: 'row' }, h('button', { onclick: safe(backup) }, 'Save backup'), h('button', { onclick: pickBackup }, 'Restore backup')))));
+}
+
+// ---------- sync ----------
+const syncing = { on: false, running: false, dirty: false, last: 0, error: '', status: '', timer: 0 };
+db.events.changed = () => { syncing.dirty = true; };
+
+function showSync() {
+  const b = document.getElementById('sync');
+  if (b) {
+    b.textContent = syncing.running ? 'Syncing…' : syncing.error ? 'Sync !' : 'Sync';
+    b.className = syncing.error && !syncing.running ? 'l' : '';
+    b.title = syncing.error || (syncing.on ? 'Sync with your other devices' : 'Set up sync');
+  }
+  const line = document.getElementById('syncstatus');
+  if (line) {
+    line.className = syncing.error && !syncing.running ? 'error' : 'muted small';
+    line.textContent = syncing.running ? syncing.status || 'Syncing…' : syncing.error
+      || (syncing.last ? `Last synced at ${new Date(syncing.last).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'Not synced yet');
+  }
+}
+
+async function runSync(manual = false) {
+  if (!syncing.on || syncing.running) return;
+  syncing.running = true; syncing.dirty = false; syncing.status = ''; showSync();
+  try {
+    const job = () => remote.sync((t) => { syncing.status = t; showSync(); });
+    const r = await (navigator.locks ? navigator.locks.request('page-repeat-sync', job) : job()); // one tab at a time
+    if (!r) { syncing.on = false; return; }
+    syncing.error = r.skipped.length ? `Too large to sync (over 70 MB): ${r.skipped.join(', ')}` : '';
+    syncing.last = Date.now();
+    if (manual) toast(syncing.error || 'Synced', syncing.error ? 8000 : 2000);
+    if (r.changed && !document.querySelector('dialog[open]') && !location.hash.startsWith('#/settings')) route();
+  } catch (e) {
+    syncing.dirty = true;
+    syncing.error = e instanceof remote.SyncError ? e.message : `Sync failed: ${e?.name === 'QuotaExceededError' ? 'not enough storage in this browser' : e?.message || e}`;
+    console.error(e);
+    if (manual) toast(syncing.error, 8000);
+  } finally { syncing.running = false; showSync(); }
+}
+/** A few seconds after a change, but not while reading: every page turn would become a commit. */
+function syncSoon() {
+  clearTimeout(syncing.timer);
+  if (syncing.on && syncing.dirty && !inReader()) syncing.timer = setTimeout(runSync, 4000);
+}
+setInterval(() => { if (syncing.dirty && !inReader()) runSync(); }, 60000);
+addEventListener('online', () => runSync());
+
+function openSyncSettings() {
+  if (location.hash.startsWith('#/settings')) document.getElementById('syncbox')?.scrollIntoView();
+  else go('#/settings/sync');
+}
+
+function syncSection() {
+  const box = h('section', { class: 'box', id: 'syncbox' });
+  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+  const draw = safe(async () => {
+    const cfg = await remote.config();
+    if (cfg) {
+      box.replaceChildren(h('h2', {}, 'Sync'), h('p', {}, `Syncing with ${cfg.repo}`), h('p', { id: 'syncstatus', class: 'muted small' }),
+        h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => runSync(true) }, 'Sync now'),
+          h('button', { onclick: safe(async () => {
+            if (!await confirmBox('Turn off sync?', 'Your books stay on this device and in the repository. The token is removed from this browser.', 'Turn off')) return;
+            await remote.disconnect(); Object.assign(syncing, { on: false, error: '', last: 0 }); showSync(); draw();
+          }) }, 'Turn off')));
+      showSync();
+      return;
+    }
+    const repo = h('input', { placeholder: 'yourname/page-repeat-data', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    const token = h('input', { type: 'password', autocomplete: 'off', placeholder: 'github_pat_…' });
+    const err = h('p', { class: 'error' });
+    const btn = h('button', { class: 'primary', onclick: async () => {
+      btn.disabled = true; err.textContent = '';
+      try {
+        await remote.connect(repo.value, token.value);
+        syncing.on = true;
+        await draw();
+        await runSync(true);
+      } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+    } }, 'Connect');
+    box.replaceChildren(h('h2', {}, 'Sync'),
+      h('p', { class: 'muted small' }, 'Keeps your phone and laptop the same, through a private GitHub repository that only you can see.'),
+      h('ol', { class: 'small steps' },
+        h('li', {}, link('https://github.com/new?name=page-repeat-data&visibility=private', 'Create a private repository'), ' called page-repeat-data. Skip this on your second device.'),
+        h('li', {}, link('https://github.com/settings/personal-access-tokens/new?name=Page+Repeat&contents=write', 'Create a token'), '. Under Repository access choose "Only select repositories" and pick page-repeat-data. Under Permissions, Contents must be "Read and write".'),
+        h('li', {}, 'Enter both here. Do the same on each device; each can have its own token.')),
+      h('label', { class: 'field' }, h('span', {}, 'Repository'), repo),
+      h('label', { class: 'field' }, h('span', {}, 'Token'), token),
+      h('p', { class: 'muted small', style: 'margin-top:-6px' }, 'The token is kept only in this browser and sent only to GitHub. Do not set this up on a shared computer.'), err, btn);
+  });
+  draw().then(() => { if (location.hash === '#/settings/sync') box.scrollIntoView(); });
+  return box;
 }
 
 function reminder(hhmm) {
@@ -831,7 +928,7 @@ const restore = safe(async (file) => {
   let data;
   try { data = JSON.parse(await zip.file('data.json').async('string')); } catch { bad(); }
   if (data?.app !== 'page-repeat' || ![1, 2].includes(data.version) || ![data.books, data.cards, data.log, data.decks ?? []].every(Array.isArray)) bad();
-  if ((books.length || decks.length) && !await confirmBox('Restore backup?', `This replaces the ${plural(books.length, 'file')} and all decks in this browser with the ${plural(data.books.length, 'file')} in the backup.`, 'Replace')) return;
+  if ((books.length || decks.length) && !await confirmBox('Restore backup?', `This replaces the ${plural(books.length, 'file')} and all decks in this browser with the ${plural(data.books.length, 'file')} in the backup${syncing.on ? ', and on every device you sync' : ''}.`, 'Replace')) return;
   toast('Restoring…', 600000);
   const contents = [];
   for (const b of data.books) { // read everything before touching what is already stored
@@ -839,12 +936,17 @@ const restore = safe(async (file) => {
     if (!json) throw new Error('This backup is incomplete, so nothing was changed');
     contents.push({ ...JSON.parse(await json.async('string')), id: b.id, ...(pdf && { pdf: new Blob([await pdf.async('arraybuffer')], { type: 'application/pdf' }) }) });
   }
-  await db.write(db.STORE_NAMES, (tx) => {
-    for (const s of db.STORE_NAMES) tx[s].clear();
-    (data.decks || []).forEach((x) => tx.decks.put(x)); // backups from version 1 have no decks
-    data.books.forEach((x) => tx.books.put(x)); contents.forEach((x) => tx.contents.put(x));
-    data.cards.forEach((x) => tx.cards.put(x)); data.log.forEach((x) => tx.log.put(x));
-    tx.kv.put({ ...DEFAULTS, ...data.settings, key: 'settings' });
+  const current = {};
+  for (const name of SYNCED) current[name] = (await db.all(name)).map((x) => x.id);
+  await db.write([...SYNCED, 'contents', 'kv'], (tx) => {
+    tx.contents.clear();
+    contents.forEach((x) => tx.contents.put(x));
+    for (const name of SYNCED) {
+      const list = data[name] || [], keep = new Set(list.map((x) => x.id)); // backups from version 1 have no decks
+      current[name].filter((id) => !keep.has(id)).forEach((id) => tx[name].delete(id));
+      list.forEach((x) => tx[name].put(x));
+    }
+    tx.kv.put({ ...DEFAULTS, ...data.settings, key: 'settings', sharedMod: Date.now() });
   });
   undo = null;
   toast('Backup restored');
@@ -855,7 +957,10 @@ const restore = safe(async (file) => {
 db.events.blocked = () => toast('Page Repeat was updated. Close its other tabs to continue', 600000);
 // Refresh lists when the app is reopened, so a new day's pages appear.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !inReader() && !document.querySelector('dialog[open]') && !location.hash.startsWith('#/settings')) route();
+  if (document.hidden) { if (syncing.dirty) runSync(); return; }
+  if (!inReader() && !document.querySelector('dialog[open]') && !location.hash.startsWith('#/settings')) route();
+  if (Date.now() - syncing.last > 30000) runSync();
 });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 route();
+remote.config().then((c) => { syncing.on = !!c; runSync(); }).catch(fail);

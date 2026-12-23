@@ -29,10 +29,22 @@ Aakhri step ke baad teen option hain: wahi gap repeat, gap badhate jao, ya khata
 
 ## Data kahan rehta hai
 
-Kitaabein aur progress **sirf aapke browser mein** save hote hain; is repo mein ya kisi server par nahi jaate. Isliye:
+Kitaabein aur progress aapke browser mein save hote hain, is repo mein kabhi nahi. Browser ka site data clear kiya to wahan se sab mit jaayega, isliye sync chalu karo ya **Settings → Save backup** lete raho.
 
-- Browser ka site data clear kiya to sab mit jaayega. **Settings → Save backup** samay-samay par lo.
-- Phone aur laptop apne aap sync nahi hote. Backup file se data doosre device par le jao.
+## Phone aur laptop ka sync
+
+Sync aapke apne **private** GitHub repo se hota hai. Har device par ek baar:
+
+1. [Private repo banao](https://github.com/new?name=page-repeat-data&visibility=private), naam `page-repeat-data`. (Doosre device par ye step chhod do.)
+2. [Token banao](https://github.com/settings/personal-access-tokens/new?name=Page+Repeat&contents=write). *Only select repositories* mein sirf `page-repeat-data` chuno, aur *Contents* permission *Read and write* rakho.
+3. App mein **Settings → Sync** mein repo aur token daalkar **Connect** dabao.
+
+Uske baad app khulne par, band hone par aur badlav ke kuch second baad khud sync hota hai. Turant karna ho to upar **Sync** dabao.
+
+- Offline bhi padh sakte ho; net aane par dono taraf ka kaam jud jaata hai. Ek hi cheez dono jagah badli ho to baad wala badlav rehta hai.
+- Token sirf us browser mein rehta hai. Use kisi ko mat do, aur shared computer par sync mat lagao.
+- 70 MB se badi file sync nahi hoti. Theme aur font size har device ke apne rehte hain.
+- Delete ki hui file repo se hat jaati hai, par git history mein rehti hai.
 
 ## Seemayein
 
@@ -53,4 +65,4 @@ npm start   # http://localhost:8000
 npm test    # scheduler tests
 ```
 
-`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/db.js` storage, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
+`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.

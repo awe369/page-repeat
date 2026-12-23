@@ -1,19 +1,22 @@
 // Thin promise wrapper over IndexedDB. Everything the user adds lives here, in their browser.
+import { merge, canonical, sharedSettings, SYNCED } from './merge.js';
+
 const STORES = {
   decks: { keyPath: 'id' },    // name, opts
   books: { keyPath: 'id' },    // title, type, total, pos, read[], opts, deckId (absent = on its own)
-  contents: { keyPath: 'id' }, // {pages, css, toc, anchors, res} or {pdf: Blob, toc}
+  contents: { keyPath: 'id' }, // {pages, css, toc, anchors, res} or {pdf: Blob, toc}; never changes once added
   cards: { keyPath: 'id' },
   log: { keyPath: 'id' },
-  kv: { keyPath: 'key' },
+  kv: { keyPath: 'key' },      // 'settings', and 'sync' (this device only)
+  tomb: { keyPath: 'key' },    // deleted records, so sync can delete them elsewhere
 };
-export const STORE_NAMES = Object.keys(STORES);
+/** blocked: another tab holds the old version. changed: something that sync carries was written. */
+export const events = { blocked() {}, changed() {} };
 
 let opening;
-export const events = { blocked() {} };
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const r = indexedDB.open('page-repeat', 2); // 1: first release, 2: decks
+    const r = indexedDB.open('page-repeat', 3); // 1: first release, 2: decks, 3: sync
     r.onupgradeneeded = () => {
       for (const [n, o] of Object.entries(STORES)) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, o);
     };
@@ -31,15 +34,89 @@ const wait = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result
 
 export const all = async (s) => wait((await open()).transaction(s).objectStore(s).getAll());
 export const get = async (s, key) => wait((await open()).transaction(s).objectStore(s).get(key));
+export const keys = async (s) => wait((await open()).transaction(s).objectStore(s).getAllKeys());
 
-/** Run several writes atomically: write(['cards','log'], (tx) => tx.cards.put(x)) */
+const finished = (tx) => new Promise((res, rej) => {
+  tx.oncomplete = () => res();
+  tx.onabort = tx.onerror = () => rej(tx.error || new Error('Could not save'));
+});
+
+/**
+ * Run several writes atomically: write(['cards','log'], (tx) => tx.cards.put(x)).
+ * Synced records are stamped with the time, and deletes leave a tombstone.
+ */
 export async function write(stores, fn) {
-  const tx = (await open()).transaction(stores, 'readwrite');
-  const done = new Promise((res, rej) => {
-    tx.oncomplete = () => res();
-    tx.onabort = tx.onerror = () => rej(tx.error || new Error('Could not save'));
-  });
-  fn(Object.fromEntries(stores.map((s) => [s, tx.objectStore(s)])));
-  return done;
+  const tx = (await open()).transaction([...new Set([...stores, 'tomb'])], 'readwrite');
+  const done = finished(tx);
+  const mod = Date.now(), tomb = tx.objectStore('tomb');
+  fn(Object.fromEntries(stores.map((name) => {
+    const s = tx.objectStore(name);
+    if (!SYNCED.includes(name)) return [name, s];
+    return [name, {
+      put(v) { s.put({ ...v, mod }); tomb.delete(`${name}/${v.id}`); },
+      delete(id) { s.delete(id); tomb.put({ key: `${name}/${id}`, mod }); },
+    }];
+  })));
+  await done;
+  if (stores.some((s) => s !== 'contents')) events.changed();
 }
 export const put = (s, v) => write([s], (t) => t[s].put(v));
+
+/** For this device's own notes: does not count as a change to sync. */
+export async function putLocal(s, v) {
+  const tx = (await open()).transaction(s, 'readwrite');
+  const done = finished(tx);
+  tx.objectStore(s).put(v);
+  return done;
+}
+export async function removeLocal(s, key) {
+  const tx = (await open()).transaction(s, 'readwrite');
+  const done = finished(tx);
+  tx.objectStore(s).delete(key);
+  return done;
+}
+
+/** Merge a remote copy into this one in a single transaction. Returns {merged, changed}. */
+export async function mergeIn(remote) {
+  const names = [...SYNCED, 'tomb'];
+  const tx = (await open()).transaction([...names, 'kv', 'contents'], 'readwrite');
+  const done = finished(tx);
+  const local = {};
+  let merged, changed = false, error;
+  const apply = () => {
+    const settings = local.settings;
+    merged = merge({ ...local, settings: sharedSettings(settings) }, remote);
+    for (const name of names) {
+      const id = name === 'tomb' ? 'key' : 'id', store = tx.objectStore(name);
+      const before = new Map(local[name].map((x) => [x[id], x]));
+      for (const rec of merged[name]) {
+        const old = before.get(rec[id]);
+        before.delete(rec[id]);
+        if (old && canonical(old) === canonical(rec)) continue;
+        store.put(rec);
+        if (name !== 'tomb') changed = true;
+      }
+      for (const gone of before.keys()) {
+        store.delete(gone);
+        if (name === 'books') tx.objectStore('contents').delete(gone);
+        if (name !== 'tomb') changed = true;
+      }
+    }
+    const { mod, ...shared } = merged.settings;
+    if (mod && mod !== settings?.sharedMod) {
+      tx.objectStore('kv').put({ ...settings, ...shared, key: 'settings', sharedMod: mod });
+      changed = true;
+    }
+  };
+  const reads = [...names.map((n) => [n, tx.objectStore(n).getAll()]), ['settings', tx.objectStore('kv').get('settings')]];
+  let left = reads.length;
+  for (const [n, r] of reads) {
+    r.onsuccess = () => {
+      local[n] = r.result;
+      if (--left) return;
+      try { apply(); } catch (e) { error = e; tx.abort(); }
+    };
+  }
+  await done.catch((e) => { throw error || e; });
+  return { merged, changed };
+}
