@@ -1,7 +1,7 @@
 // Network first, cache as fallback: updates arrive at once, and the app still opens offline.
-const CACHE = 'page-repeat-v2';
+const CACHE = 'page-repeat-v3';
 const SHELL = ['./', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
-  'js/app.js', 'js/db.js', 'js/scheduler.js', 'js/importers.js', 'js/paginate.js', 'js/merge.js', 'js/sync.js',
+  'js/app.js', 'js/db.js', 'js/scheduler.js', 'js/importers.js', 'js/paginate.js', 'js/merge.js', 'js/sync.js', 'js/ui.js', 'js/marks.js', 'js/highlights.js', 'js/export.js', 'js/card.js',
   'vendor/purify.min.js', 'vendor/jszip.min.js', 'vendor/mammoth.browser.min.js',
   'vendor/pdfjs/pdf.min.mjs', 'vendor/pdfjs/pdf.worker.min.mjs'];
 

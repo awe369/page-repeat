@@ -1,0 +1,344 @@
+// Everything the user sees around highlights: the pop-up toolbar, note editor, lists, export, quote cards.
+import { h, uid, plural, toast, safe, dialog, download, icon, iconButton, copyText } from './ui.js';
+import { COLORS, colorOf, currentRange, toOffsets, readable, context, createLayer, areaPicker, crop } from './marks.js';
+import * as out from './export.js';
+import { CARD_THEMES, drawCard, coverImage } from './card.js';
+import { loadZip } from './importers.js';
+
+/** app: { marks(), books(), bookOf(id), deckOf(book), decks(), settings(), saveSettings(), save(mark), remove(mark), isDark(), go(hash) } */
+let app;
+export const init = (x) => { app = x; };
+
+const name = (c) => c[0].toUpperCase() + c.slice(1);
+export const marksOf = (bookId) => app.marks().filter((m) => m.bookId === bookId).sort(byPlace);
+const byPlace = (a, b) => a.page - b.page || (a.start ?? 1e9) - (b.start ?? 1e9) || a.created - b.created;
+const sourceOf = (m) => `${app.bookOf(m.bookId)?.title ?? ''} · p. ${m.page}`;
+
+// ---------- pop-up toolbar ----------
+let pop = null;
+export function closePop() { pop?.el.remove(); pop?.stop.abort(); pop = null; }
+
+function openPop(getRect, kids, onKey) {
+  closePop();
+  const el = h('div', { class: 'pop', role: 'toolbar', 'aria-label': 'Highlight' }, kids);
+  el.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the selection
+  document.body.append(el);
+  const place = () => {
+    const r = getRect();
+    if (!r || matchMedia('(pointer: coarse)').matches) return; // on phones it sits at the bottom, clear of the system menu
+    const w = el.offsetWidth, tall = el.offsetHeight;
+    const y = r.top - tall - 10 > 50 ? r.top - tall - 10 : r.bottom + 10;
+    el.style.left = `${Math.min(innerWidth - w - 8, Math.max(8, r.left + r.width / 2 - w / 2))}px`;
+    el.style.top = `${Math.min(innerHeight - tall - 8, Math.max(54, y))}px`;
+  };
+  place();
+  const stop = new AbortController(), o = { signal: stop.signal, capture: true };
+  document.addEventListener('scroll', place, o);
+  document.addEventListener('keydown', (e) => {
+    if (document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape') { e.stopPropagation(); closePop(); document.getSelection().removeAllRanges(); return; }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && onKey(e.key.toLowerCase())) { e.preventDefault(); e.stopPropagation(); }
+  }, o);
+  pop = { el, stop, place };
+}
+
+const swatches = (current, pick) => h('div', { class: 'swatches' }, Object.entries(COLORS).map(([k, v], i) =>
+  h('button', { class: 'swatch', type: 'button', style: `--c:${v}`, title: `${name(k)} (${i + 1})`, 'aria-label': name(k), 'aria-pressed': String(k === current), onclick: () => pick(k) })));
+
+function speak(text) {
+  if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud'); return; }
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = /[\u0900-\u097f]/.test(text) ? 'hi-IN' : 'en-IN';
+  speechSynthesis.speak(u);
+}
+export const stopSpeaking = () => window.speechSynthesis?.cancel();
+const translate = (text) => window.open(`https://translate.google.com/?sl=auto&tl=${/[\u0900-\u097f]/.test(text) ? 'en' : 'hi'}&text=${encodeURIComponent(text.slice(0, 1500))}&op=translate`, '_blank', 'noopener,noreferrer');
+
+const textTools = (quote) => [iconButton('copy', 'Copy', () => copyText(quote)), iconButton('speak', 'Read aloud', () => speak(quote)),
+  iconButton('translate', 'Translate (opens Google Translate)', () => translate(quote))];
+
+function markPop(m, getRect, changed) {
+  const update = safe(async (patch) => { Object.assign(m, patch); await app.save(m); changed(); markPop(m, getRect, changed); });
+  const keys = Object.keys(COLORS);
+  const edit = () => { closePop(); editNote(m, changed); };
+  const remove = safe(async () => {
+    closePop();
+    await app.remove(m); changed();
+    toastUndo('Highlight deleted', async () => { await app.save(m); changed(); });
+  });
+  openPop(getRect, [
+    swatches(m.color, (color) => update({ color })), h('i', { class: 'sep' }),
+    m.box ? null : iconButton('line', 'Underline', () => update({ style: m.style === 'line' ? 'fill' : 'line' }), { 'aria-pressed': String(m.style === 'line') }),
+    iconButton('note', m.note ? 'Edit note' : 'Add note', edit),
+    ...(m.quote ? [...textTools(m.quote), iconButton('card', 'Make a picture', () => { closePop(); cardDialog(m); })] : []),
+    iconButton('trash', 'Delete highlight', remove),
+    m.note ? h('p', { class: 'popnote' }, m.note) : null,
+  ], (k) => {
+    if (keys[k - 1]) { update({ color: keys[k - 1] }); return true; }
+    if (k === 'n') { edit(); return true; }
+    if (k === 'delete' || k === 'backspace') { remove(); return true; }
+    return false;
+  });
+}
+
+function toastUndo(msg, undo) {
+  toast(msg, 6000);
+  document.getElementById('toast').append(h('button', { class: 'plain', onclick: safe(async () => { await undo(); toast('Restored', 1500); }) }, 'Undo'));
+}
+
+// ---------- on the page ----------
+/**
+ * Adds highlighting to a rendered page. wrap: positioned box; text: element with the page's words;
+ * root: document or shadow root; canvas: the PDF page's canvas, if any.
+ */
+export function attach({ book, page, wrap, text, root, canvas, study }) {
+  const hiding = () => !!study && app.settings().hideMarks;
+  const layer = createLayer({ wrap, text, hiding, dark: app.isDark,
+    marks: () => app.marks().filter((m) => m.bookId === book.id && m.page === page),
+    onPick: (m, rect) => markPop(m, rect, layer.draw) });
+  const stop = new AbortController(), o = { signal: stop.signal };
+  const isPdf = !!canvas;
+
+  const create = safe(async (extra, thenNote) => {
+    const { markColor, markStyle } = app.settings();
+    const m = { id: uid(), bookId: book.id, page, color: markColor, style: markStyle, note: '', created: Date.now(), ...extra };
+    await app.save(m);
+    closePop();
+    document.getSelection().removeAllRanges();
+    layer.draw();
+    if (m.color !== markColor) await app.saveSettings({ markColor: m.color });
+    if (thenNote) editNote(m, layer.draw);
+  });
+
+  function offer() {
+    if (stop.signal.aborted || document.querySelector('dialog[open]')) return;
+    const range = currentRange(root), at = range && toOffsets(range, text);
+    if (!at) { if (pop?.selection) closePop(); return; }
+    const full = text.textContent, quote = readable(text, at, isPdf);
+    if (!quote) return;
+    const extra = { ...at, text: full.slice(at.start, at.end), quote, ...context(full, at) };
+    const keys = Object.keys(COLORS), copy = range.cloneRange();
+    openPop(() => copy.getBoundingClientRect(), [
+      swatches(null, (color) => create({ ...extra, color })), h('i', { class: 'sep' }),
+      iconButton('line', 'Underline', () => create({ ...extra, style: 'line' })),
+      iconButton('note', 'Highlight and add note', () => create(extra, true)), ...textTools(quote),
+    ], (k) => {
+      if (keys[k - 1]) { create({ ...extra, color: keys[k - 1] }); return true; }
+      if (k === 'h') { create(extra); return true; }
+      if (k === 'n') { create(extra, true); return true; }
+      return false;
+    });
+    pop.selection = true;
+  }
+  let timer, down = false;
+  const later = (ms) => { clearTimeout(timer); timer = setTimeout(() => { if (!down) offer(); }, ms); };
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest?.('.pop')) return;
+    down = e.pointerType === 'mouse';
+    if (pop && !pop.selection) closePop();
+  }, { ...o, capture: true });
+  document.addEventListener('pointerup', () => { down = false; later(20); }, o);
+  document.addEventListener('selectionchange', () => later(250), o);
+  document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') later(20); }, o);
+
+  let stopArea = null;
+  return {
+    layer,
+    toggleArea() {
+      if (stopArea) { stopArea(); stopArea = null; return; }
+      toast('Drag a box around what you want to keep');
+      stopArea = areaPicker(wrap, (box) => { stopArea = null; create({ box, img: crop(canvas, box), quote: '' }); });
+    },
+    destroy() { clearTimeout(timer); stop.abort(); layer.destroy(); stopArea?.(); closePop(); },
+  };
+}
+
+// ---------- note editor ----------
+function quoteView(m) {
+  const img = m.img && /^data:image\/jpeg;base64,/.test(m.img) ? h('img', { src: m.img, alt: `Part of page ${m.page}` }) : null;
+  return img || h('blockquote', { class: m.style === 'line' ? 'under' : '' }, h('span', {}, m.quote));
+}
+
+export function editNote(m, changed = () => {}) {
+  let color = m.color;
+  const note = h('textarea', { rows: 5, placeholder: 'Your thoughts, a question, a memory trick…', 'aria-label': 'Note' });
+  note.value = m.note || '';
+  const holder = h('div', { class: 'edit', style: `--c:${colorOf(m)}` });
+  const paint = () => {
+    holder.style.setProperty('--c', COLORS[color]);
+    holder.replaceChildren(quoteView(m), swatches(color, (c) => { color = c; paint(); }));
+  };
+  paint();
+  const save = safe(async () => { Object.assign(m, { note: note.value.trim(), color }); await app.save(m); d.close(); changed(); });
+  note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); });
+  const d = dialog('Note', h('p', { class: 'muted small', style: 'margin:-8px 0 10px' }, sourceOf(m)), holder, note,
+    h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { onclick: () => d.close() }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save')));
+  note.focus();
+}
+
+// ---------- lists ----------
+function markCard(m, { onOpen, changed, brief }) {
+  const book = app.bookOf(m.bookId);
+  return h('article', { class: 'mark', style: `--c:${colorOf(m)}`, 'data-id': m.id },
+    h('button', { class: 'quote', 'aria-label': `Open page ${m.page}`, onclick: () => onOpen(m) }, quoteView(m)),
+    m.note ? h('p', { class: 'marknote' }, m.note) : null,
+    h('footer', {}, h('span', { class: 'muted small' }, brief ? `Page ${m.page}` : `${book?.title ?? ''} · page ${m.page}`),
+      h('span', { class: 'acts' },
+        iconButton('note', 'Edit note', () => editNote(m, changed)),
+        m.quote ? iconButton('copy', 'Copy', () => copyText(`${m.quote}\n— ${sourceOf(m)}`)) : null,
+        m.quote ? iconButton('card', 'Make a picture', () => cardDialog(m)) : null,
+        iconButton('trash', 'Delete highlight', safe(async () => {
+          await app.remove(m); changed();
+          toastUndo('Highlight deleted', async () => { await app.save(m); changed(); });
+        })))));
+}
+
+const matches = (m, q) => `${m.quote} ${m.note} ${app.bookOf(m.bookId)?.title}`.toLowerCase().includes(q);
+
+/** The Highlights screen. scope: a file or deck id, or undefined. */
+export function library(scope) {
+  let color = '', newest = false;
+  const search = h('input', { type: 'search', placeholder: 'Search highlights and notes', 'aria-label': 'Search highlights' });
+  const where = h('select', { 'aria-label': 'Deck or file' }, h('option', { value: '' }, 'All files'),
+    app.decks().map((d) => h('option', { value: d.id }, `${d.name} (deck)`)), app.books().map((b) => h('option', { value: b.id }, b.title)));
+  where.value = scope || '';
+  if (where.selectedIndex < 0) where.value = '';
+  const sort = h('select', { 'aria-label': 'Order' }, h('option', { value: '' }, 'Page order'), h('option', { value: 'new' }, 'Newest first'));
+  const chips = h('div', { class: 'chips' }), list = h('div', { class: 'marklist' });
+  const open = (m) => app.go(`#/read/${m.bookId}/${m.page}/${m.id}`);
+
+  const inScope = () => app.marks().filter((m) => {
+    const b = app.bookOf(m.bookId);
+    return b && (!where.value || b.id === where.value || b.deckId === where.value) && matches(m, search.value.trim().toLowerCase());
+  });
+  const current = () => {
+    const l = inScope().filter((m) => !color || m.color === color);
+    const order = new Map(app.books().map((b, i) => [b.id, i]));
+    return l.sort(newest ? (a, b) => b.created - a.created : (a, b) => order.get(a.bookId) - order.get(b.bookId) || byPlace(a, b));
+  };
+  const fill = () => {
+    newest = sort.value === 'new';
+    const all = inScope(), shown = current();
+    chips.replaceChildren(...['', ...Object.keys(COLORS)].map((c) => {
+      const n = c ? all.filter((m) => m.color === c).length : all.length;
+      return h('button', { class: 'chip', style: c ? `--c:${COLORS[c]}` : '', 'aria-pressed': String(color === c), onclick: () => { color = c; fill(); } }, c ? h('i') : null, `${c ? name(c) : 'All'} ${n}`);
+    }));
+    list.replaceChildren(...(shown.length ? shown.map((m) => markCard(m, { onOpen: open, changed: fill }))
+      : [h('div', { class: 'box center' }, h('p', {}, app.marks().length ? 'No highlights match' : 'No highlights yet'),
+        app.marks().length ? null : h('p', { class: 'muted' }, 'Open a file and select some words. Pick a colour, and they are saved here.'))]));
+  };
+  [search, where, sort].forEach((x) => x.addEventListener('input', fill));
+  fill();
+
+  const pool = app.marks().filter((m) => m.quote && app.bookOf(m.bookId)).sort((a, b) => (a.id < b.id ? -1 : 1));
+  const pick = !scope && pool.length > 2 ? pool[Math.floor(Date.now() / 864e5) % pool.length] : null;
+  const el = h('div', { class: 'wrap' },
+    pick ? h('button', { class: 'hero', onclick: () => open(pick) }, h('small', {}, 'Highlight of the day'), h('p', {}, pick.quote.length > 260 ? `${pick.quote.slice(0, 260)}…` : pick.quote), h('small', {}, sourceOf(pick))) : null,
+    h('div', { class: 'filters' }, search, where, sort), chips, list);
+  return { el, exportNow: () => exportDialog(current()) };
+}
+
+// ---------- side panel in the reader ----------
+/** tabs: contents, highlights, search. jump(page, anchor, mark) */
+export function panel({ book, toc, jump, searchText, changed }) {
+  const body = h('div', { class: 'panelbody' });
+  let run = 0;
+  const go = (...a) => { d.close(); jump(...a); };
+  const views = {
+    Contents: () => (toc?.length ? toc.map((t) => h('button', { class: 'tocrow', style: `padding-left:${10 + Math.min(t.depth, 4) * 16}px`, onclick: () => go(t.page) }, h('span', {}, t.label), h('span', { class: 'muted' }, String(t.page))))
+      : [h('p', { class: 'muted' }, 'This file has no contents list.')]),
+    Highlights: () => {
+      const l = marksOf(book.id), redo = () => { show('Highlights'); changed(); };
+      return l.length ? [...l.map((m) => markCard(m, { brief: true, changed: redo, onOpen: () => go(m.page, null, m) })), h('button', { onclick: () => exportDialog(l) }, icon('export'), ' Export')]
+        : [h('p', { class: 'muted' }, 'Select words on a page to highlight them.')];
+    },
+    Search: () => {
+      const q = h('input', { type: 'search', placeholder: 'Find in this file', 'aria-label': 'Find in this file' });
+      const res = h('div', {}), info = h('p', { class: 'muted small', role: 'status' });
+      let timer;
+      q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(safe(async () => {
+        const mine = ++run, needle = q.value.replace(/\s+/g, ' ').trim().toLowerCase();
+        res.replaceChildren(); info.textContent = '';
+        if (needle.length < 2) return;
+        let n = 0;
+        for (let p = 1; p <= book.total && n < 200; p++) {
+          const text = await searchText(p);
+          if (mine !== run || !d.open) return;
+          const hay = text.replace(/\s/g, ' '), low = hay.toLowerCase();
+          for (let i = low.indexOf(needle); i >= 0 && n < 200; i = low.indexOf(needle, i + needle.length)) {
+            n++;
+            const end = i + needle.length, hit = { start: i, end, text: text.slice(i, end) };
+            res.append(h('button', { class: 'hit', onclick: () => go(p, null, hit) },
+              h('span', {}, `${i > 40 ? '…' : ''}${hay.slice(Math.max(0, i - 40), i)}`, h('mark', {}, hay.slice(i, end)), hay.slice(end, end + 60)), h('span', { class: 'muted' }, String(p))));
+          }
+          if (p % 5 === 0) info.textContent = `Searching page ${p} of ${book.total}…`;
+        }
+        info.textContent = n >= 200 ? 'First 200 results' : n ? plural(n, 'result') : 'Nothing found. Scanned pages have no text to search.';
+      }), 250); });
+      setTimeout(() => q.focus());
+      return [q, info, res];
+    },
+  };
+  const tabs = h('div', { class: 'paneltabs', role: 'tablist' });
+  const show = (t) => {
+    run++;
+    tabs.replaceChildren(...Object.keys(views).map((v) => h('button', { role: 'tab', 'aria-selected': String(v === t), onclick: () => show(v) }, v)));
+    body.replaceChildren(...views[t]());
+  };
+  const d = dialog(book.title, tabs, body);
+  d.classList.add('panel');
+  d.append(h('button', { class: 'plain close', 'aria-label': 'Close', onclick: () => d.close() }, '✕'));
+  d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+  show(toc?.length ? 'Contents' : 'Highlights');
+}
+
+// ---------- export ----------
+export function exportDialog(list) {
+  if (!list.length) { toast('No highlights to export'); return; }
+  const groups = [];
+  for (const b of app.books()) {
+    const marks = list.filter((m) => m.bookId === b.id).sort(byPlace);
+    if (marks.length) groups.push({ title: b.title, deck: app.deckOf(b)?.name || '', marks });
+  }
+  const title = groups.length === 1 ? groups[0].title : 'My Highlights';
+  const file = (ext) => `${(groups.length === 1 ? `${title} highlights` : title).replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'highlights'}.${ext}`;
+  const save = (data, type, ext) => download(new Blob([data], { type }), file(ext));
+  const words = list.filter((m) => m.quote).length;
+  const choice = (label, about, run) => h('button', { class: 'choice', onclick: safe(async () => { await run(); d.close(); }) }, h('b', {}, label), h('span', { class: 'muted small' }, about));
+  const d = dialog(`Export ${plural(list.length, 'highlight')}`, h('div', { class: 'choices' },
+    choice('EPUB', 'For Kindle, KOReader and other readers', async () => {
+      const cover = await coverImage(title === 'My Highlights' ? title : groups[0].title, plural(list.length, 'highlight'));
+      download(await out.epub(groups, `${title}${title === 'My Highlights' ? '' : ': Highlights'}`, cover, await loadZip(), uid()), file('epub'));
+    }),
+    choice('Anki cards', words < list.length ? 'Fill-in-the-blank cards. Boxed pictures are left out' : 'Fill-in-the-blank cards. Import the file in Anki', () => {
+      if (!words) throw new Error('Only highlighted words can become Anki cards');
+      save(out.anki(groups), 'text/plain;charset=utf-8', 'txt');
+    }),
+    choice('Markdown', 'For Obsidian, Notion and notes apps', () => save(out.markdown(groups), 'text/markdown;charset=utf-8', 'md')),
+    choice('Web page', 'A clean page to read, print or save as PDF', () => save(out.html(groups, title), 'text/html;charset=utf-8', 'html')),
+    choice('Spreadsheet', 'CSV for Excel and Google Sheets', () => save(out.csv(groups), 'text/csv;charset=utf-8', 'csv')),
+    choice('Copy', 'Copy everything as text', () => copyText(out.markdown(groups)))),
+  h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { onclick: () => d.close() }, 'Cancel')));
+}
+
+// ---------- quote card ----------
+export function cardDialog(m) {
+  const canvas = h('canvas', { class: 'cardview', role: 'img', 'aria-label': m.quote });
+  const info = { quote: m.quote, title: app.bookOf(m.bookId)?.title ?? '', page: m.page };
+  const picks = h('div', { class: 'swatches big' });
+  const use = (theme) => {
+    drawCard(canvas, info, theme);
+    picks.replaceChildren(...Object.entries(CARD_THEMES).map(([k, t]) => h('button', { class: 'swatch', title: k, 'aria-label': k, 'aria-pressed': String(k === theme), style: `--c:linear-gradient(135deg, ${t.bg.join(', ')})`, onclick: () => use(k) })));
+  };
+  use('Dusk');
+  const blob = () => new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not make the picture'))), 'image/png'));
+  const d = dialog('Quote picture', canvas, picks, h('div', { class: 'row' }, h('button', { onclick: () => d.close() }, 'Close'),
+    navigator.canShare ? h('button', { onclick: safe(async () => {
+      const f = new File([await blob()], 'quote.png', { type: 'image/png' });
+      if (!navigator.canShare({ files: [f] })) throw new Error('This browser cannot share pictures. Download it instead');
+      await navigator.share({ files: [f] }).catch((e) => { if (e.name !== 'AbortError') throw e; });
+    }) }, 'Share') : null,
+    h('button', { class: 'primary', onclick: safe(async () => download(await blob(), 'quote.png')) }, 'Download')));
+}
+

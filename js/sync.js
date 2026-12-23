@@ -8,6 +8,7 @@ import { importFile } from './importers.js';
 
 const API = 'https://api.github.com/repos/';
 const MAX_FILE = 70e6; // GitHub refuses requests near 100 MB, and base64 adds a third
+const FORMAT = 2; // raise when older apps would lose data by syncing
 const REPO = /^[\w-]+\/[\w.-]+$/;
 
 export class SyncError extends Error {}
@@ -95,8 +96,9 @@ async function readRemote(cfg, sha) {
   let data;
   try { data = JSON.parse(await (await blob(cfg, sha)).text()); } catch (e) { if (e instanceof SyncError) throw e; }
   // Never overwrite something we do not understand
-  if (data?.app !== 'page-repeat' || data.version !== 1 || ![...SYNCED, 'tomb'].every((k) => Array.isArray(data[k]))) {
-    throw new SyncError('data.json in the sync repository is damaged or from a newer version. Nothing was changed');
+  if (data?.version === 1) data.marks ??= []; // from before highlights
+  if (data?.app !== 'page-repeat' || ![1, FORMAT].includes(data.version) || ![...SYNCED, 'tomb'].every((k) => Array.isArray(data[k]))) {
+    throw new SyncError('data.json in the sync repository is damaged or from a newer version. Refresh the app. Nothing was changed');
   }
   return data;
 }
@@ -122,7 +124,7 @@ export async function sync(onStatus = () => {}) {
       onStatus(`Uploading ${i + 1} of ${missing.length}`);
       if (await upload(cfg, b)) uploaded.add(b.id); else skipped.add(b.title);
     }
-    const next = { app: 'page-repeat', version: 1, ...merged };
+    const next = { app: 'page-repeat', version: FORMAT, ...merged };
     if (canonical(next) !== canonical(remote)
       && !await putFile(cfg, 'data.json', new Blob([JSON.stringify(next)]), 'Sync', tree.get('data.json'))) continue; // someone else synced: merge again
 

@@ -29,6 +29,8 @@ export async function openPdf(blob) {
   }).promise;
 }
 
+export const getPdfjs = () => pdfjs;
+
 const text = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
 const byName = (root, n) => [...root.getElementsByTagName('*')].filter((e) => e.localName === n);
 

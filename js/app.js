@@ -1,70 +1,27 @@
 import * as db from './db.js';
 import * as S from './scheduler.js';
-import { importFile, openPdf, loadZip, ACCEPT } from './importers.js';
+import { importFile, openPdf, getPdfjs, loadZip, ACCEPT } from './importers.js';
 import { SHARED_SETTINGS, SYNCED } from './merge.js';
 import * as remote from './sync.js';
+import * as hl from './highlights.js';
 
-// ---------- helpers ----------
+import { h, uid, plural, toast, fail, safe, dialog, confirmBox, download, iconButton } from './ui.js';
+
 const $app = document.getElementById('app');
 
-/** h('button', {class:'x', onclick}, 'text', child) — text is always inserted as text, never HTML. */
-function h(tag, props = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'value') el.value = v;
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  el.append(...kids.flat().filter((x) => x != null && x !== false));
-  return el;
-}
-const uid = () => crypto.randomUUID();
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-
-let toastTimer;
-function toast(msg, ms = 3500) {
-  const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.className = 'on';
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.className = ''; }, ms);
-}
-const fail = (e) => { console.error(e); toast(e?.name === 'QuotaExceededError' ? 'Storage is full. Delete a file and try again' : e?.message || String(e), 7000); };
-/** Wrap async handlers so errors reach the user. */
-const safe = (fn) => (...a) => Promise.resolve().then(() => fn(...a)).catch(fail);
-
-function dialog(title, ...kids) {
-  const d = h('dialog', { 'aria-label': title }, h('h2', {}, title), ...kids);
-  d.addEventListener('close', () => d.remove());
-  document.body.append(d);
-  d.showModal();
-  return d;
-}
-const confirmBox = (title, body, action) => new Promise((resolve) => {
-  let ok = false;
-  const d = dialog(title, h('p', {}, body), h('div', { class: 'row' },
-    h('button', { onclick: () => d.close() }, 'Cancel'),
-    h('button', { class: 'danger', onclick: () => { ok = true; d.close(); } }, action)));
-  d.addEventListener('close', () => resolve(ok));
-});
-function download(blob, name) {
-  const url = URL.createObjectURL(blob);
-  h('a', { href: url, download: name }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
-
 // ---------- state ----------
-const DEFAULTS = { key: 'settings', ...S.DEFAULT_OPTS, rollover: 4, theme: 'auto', font: 100, zoom: 100, pageChars: 1500, invertPdf: true };
-let decks = [], books = [], cards = [], settings = { ...DEFAULTS };
+const DEFAULTS = { key: 'settings', ...S.DEFAULT_OPTS, rollover: 4, theme: 'auto', font: 100, zoom: 100, pageChars: 1500, invertPdf: true,
+  readFont: 'book', spacing: 0, markColor: 'yellow', markStyle: 'fill', hideMarks: false };
+let decks = [], books = [], cards = [], marks = [], settings = { ...DEFAULTS };
 let undo = null;
 
 async function load() {
-  const [k, b, c, s] = await Promise.all([db.all('decks'), db.all('books'), db.all('cards'), db.get('kv', 'settings')]);
+  const [k, b, c, m, s] = await Promise.all([db.all('decks'), db.all('books'), db.all('cards'), db.all('marks'), db.get('kv', 'settings')]);
   const by = (key) => (x, y) => x[key].localeCompare(y[key], undefined, { numeric: true });
   decks = k.sort(by('name'));
   books = b.sort(by('title'));
   cards = c;
+  marks = m;
   settings = { ...DEFAULTS, ...s };
   applyTheme();
 }
@@ -82,13 +39,20 @@ const dateText = (day, o = { day: 'numeric', month: 'short', year: 'numeric' }) 
 const whenText = (day) => { const n = day - today(); return n < 0 ? `${plural(-n, 'day')} late` : n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : dateText(day); };
 
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');
-const isDark = () => settings.theme === 'dark' || (settings.theme === 'auto' && darkQuery.matches);
+const isDark = () => settings.theme === 'dark' || settings.theme === 'black' || (settings.theme === 'auto' && darkQuery.matches);
 function applyTheme() {
-  document.documentElement.dataset.theme = isDark() ? 'dark' : 'light';
-  document.querySelector('meta[name=theme-color]').content = isDark() ? '#2c2c2c' : '#f5f5f5';
+  document.documentElement.dataset.theme = ['sepia', 'black'].includes(settings.theme) ? settings.theme : isDark() ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
 }
 darkQuery.addEventListener('change', applyTheme);
 async function saveSettings(patch) { settings = { ...settings, ...patch, ...(SHARED_SETTINGS.some((k) => k in patch) && { sharedMod: Date.now() }) }; await db.put('kv', settings); applyTheme(); }
+
+hl.init({
+  marks: () => marks, books: () => books, decks: () => decks, bookOf: (id) => bookOf(id), deckOf: (b) => deckOf(b),
+  settings: () => settings, saveSettings, isDark: () => isDark(), go: (x) => go(x),
+  async save(m) { await db.put('marks', m); if (!marks.includes(m)) marks = [...marks.filter((x) => x.id !== m.id), m]; },
+  async remove(m) { await db.write(['marks'], (tx) => tx.marks.delete(m.id)); marks = marks.filter((x) => x.id !== m.id); },
+});
 
 function coveredSet(bookId) {
   const s = new Set();
@@ -103,21 +67,23 @@ const go = (hash) => { if (location.hash === hash) route(); else location.hash =
 const route = safe(async () => {
   const mine = ++routeId;
   cleanup?.(); cleanup = null;
+  hl.closePop(); hl.stopSpeaking();
   document.querySelectorAll('dialog').forEach((d) => d.close());
   await load();
   if (mine !== routeId) return;
   syncSoon();
   navigator.setAppBadge?.(S.queue(cards, today()).length).catch(() => {});
-  const [name = '', arg] = location.hash.replace(/^#\/?/, '').split('/');
+  const [name = '', arg, at, markId] = location.hash.replace(/^#\/?/, '').split('/');
   const book = bookOf(arg);
   const deck = deckById(arg);
   if (name === 'deck' && deck) return deckView(deck);
   if (name === 'file' && book) return overview(book);
-  if (name === 'read' && book) return readView(book, mine);
+  if (name === 'read' && book) return readView(book, mine, Number(at), markId);
   if (name === 'study' && (book || deck || arg === 'all')) {
     const inScope = deck ? new Set(booksIn(deck).map((b) => b.id)) : book ? new Set([book.id]) : null;
     return studyView(inScope, deck ? `#/deck/${deck.id}` : book ? `#/file/${book.id}` : '#/', mine);
   }
+  if (name === 'highlights') return highlightsView(arg);
   if (name === 'browse') return browseView();
   if (name === 'stats') return statsView();
   if (name === 'settings') return settingsView();
@@ -128,7 +94,7 @@ addEventListener('hashchange', route);
 function page(active, content, ...bottom) {
   const tab = (hash, label) => h('a', { href: hash, 'aria-current': active === label ? 'page' : null }, label);
   $app.replaceChildren(
-    h('nav', { class: 'tabs' }, tab('#/', 'Decks'), tab('#/browse', 'Browse'), tab('#/stats', 'Stats'), tab('#/settings', 'Settings'),
+    h('nav', { class: 'tabs' }, tab('#/', 'Decks'), tab('#/highlights', 'Highlights'), tab('#/browse', 'Browse'), tab('#/stats', 'Stats'), tab('#/settings', 'Settings'),
       h('button', { id: 'sync', onclick: () => (syncing.on ? runSync(true) : openSyncSettings()) }, 'Sync')),
     h('main', {}, content), bottom.length ? h('div', { class: 'bottombar' }, bottom) : '');
   showSync();
@@ -283,7 +249,13 @@ function overview(b) {
       h('thead', {}, h('tr', {}, h('th', {}, 'Pages'), h('th', {}, 'Next revision'), h('th', {}, 'Step'), h('th', {}))),
       h('tbody', {}, mine.map(cardRow(false)))))
       : h('p', { class: 'center muted' }, 'Pages you read will be listed here with their next revision date.')),
+  h('button', { onclick: () => go(`#/highlights/${b.id}`) }, `Highlights (${hl.marksOf(b.id).length})`),
   h('button', { onclick: () => fileOptions(b) }, 'Options'));
+}
+
+function highlightsView(scope) {
+  const { el, exportNow } = hl.library(scope);
+  page('Highlights', el, h('button', { class: 'primary', onclick: exportNow }, 'Export'));
 }
 
 const cardState = (c) => (c.suspended ? 'Suspended' : c.done ? 'Finished' : whenText(c.due));
@@ -382,9 +354,10 @@ function optionsDialog({ title, name, opts, inherited, stepsLabel, extra, askDel
 async function deleteBooks(list, deck) {
   const ids = new Set(list.map((b) => b.id));
   const logs = (await db.all('log')).filter((l) => ids.has(l.bookId));
-  await db.write(['decks', 'books', 'contents', 'cards', 'log'], (tx) => {
+  await db.write(['decks', 'books', 'contents', 'cards', 'log', 'marks'], (tx) => {
     if (deck) tx.decks.delete(deck.id);
     ids.forEach((id) => { tx.books.delete(id); tx.contents.delete(id); });
+    marks.filter((m) => ids.has(m.bookId)).forEach((m) => tx.marks.delete(m.id));
     cards.filter((c) => ids.has(c.bookId)).forEach((c) => tx.cards.delete(c.id));
     logs.forEach((l) => tx.log.delete(l.id));
   });
@@ -396,7 +369,7 @@ function deckOptions(deck) {
   optionsDialog({
     title: 'Deck Options', name: deck.name, opts: deck.opts, inherited: settings, stepsLabel: 'Use different steps for this deck',
     askDelete: ['Delete deck?', files.length
-      ? `"${deck.name}", the ${plural(files.length, 'file')} in it and their revision history will be deleted from this browser. This cannot be undone.`
+      ? `"${deck.name}", the ${plural(files.length, 'file')} in it with their highlights and revision history will be deleted from this browser. This cannot be undone.`
       : `The empty deck "${deck.name}" will be deleted.`],
     onDelete: async () => { await deleteBooks(files, deck); go('#/'); },
     onSave: async ({ name, opts, move }) => {
@@ -415,7 +388,7 @@ function fileOptions(b) {
   optionsDialog({
     title: 'File Options', name: b.title, opts: b.opts, inherited: optsOf(b), stepsLabel: 'Use different steps for this file',
     extra: h('label', { class: 'field' }, h('span', {}, 'Deck'), where),
-    askDelete: ['Delete file?', `"${b.title}" and its revision history will be deleted from this browser. This cannot be undone.`],
+    askDelete: ['Delete file?', `"${b.title}" with its highlights and revision history will be deleted from this browser. This cannot be undone.`],
     onDelete: async () => { await deleteBooks([b]); go(homeOf(b)); },
     onSave: async ({ name, opts, move }) => {
       const next = { ...b, title: name, opts, deckId: where.value || null };
@@ -435,23 +408,46 @@ img, svg { max-width: 100%; height: auto; } svg { max-height: 85vh; }
 table { max-width: 100%; border-collapse: collapse; } td, th { padding: 4px 7px; }
 pre { white-space: pre-wrap; }
 `;
+const FONTS = {
+  serif: 'Georgia, "Noto Serif", "Noto Serif Devanagari", "Noto Sans Devanagari", serif',
+  sans: 'system-ui, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif',
+};
+const INK = { dark: '#eee', black: '#d6d6d6', sepia: '#4a3a28' };
 // Our overrides come after the book's own CSS.
-const overrideCss = () => `
+const overrideCss = () => {
+  const ink = INK[document.documentElement.dataset.theme], font = FONTS[settings.readFont];
+  return `
 .body { margin: 0 !important; padding: 0 !important; max-width: none !important; width: auto !important; height: auto !important; min-height: 0 !important; font-size: ${settings.font / 100 * 18}px !important; column-count: auto !important; }
-${isDark() ? '.body, .body * { color: #eee !important; background-color: transparent !important; background-image: none !important; border-color: #666 !important; } .body a { color: #93c5fd !important; }' : ''}`;
+::selection { background: #2563eb40; }
+${font ? `.body, .body *:not(pre):not(code) { font-family: ${font} !important; }` : ''}
+${settings.spacing ? `.body, .body p, .body li, .body div, .body blockquote { line-height: ${settings.spacing} !important; }` : ''}
+${ink ? `.body, .body * { color: ${ink} !important; background-color: transparent !important; background-image: none !important; border-color: #8886 !important; } .body a { color: ${isDark() ? '#93c5fd' : '#8a4b14'} !important; }` : ''}`;
+};
 // In a shadow root there is no <html>/<body>, so point those selectors at our wrapper.
 const adaptCss = (css) => css.replace(/:root\b/g, ':host').replace(/(^|[\s,{}>])(?:html|body)(?=[\s,{.:#>[]|$)/gi, '$1.body');
 
 /** Shows page n of a book inside `stage`. */
-async function openBook(book, stage, onJump) {
+async function openBook(book, stage, onJump, study = false) {
   const content = await db.get('contents', book.id);
   if (!content) throw new Error(syncing.on ? 'This file has not reached this device yet. Go back and press Sync' : 'This file is missing its contents. Delete it and add it again');
-  let job = 0, task = null;
+  let job = 0, task = null, hand = null; // hand: highlighting on the page now shown
+  const attach = (o) => { hand?.destroy(); hand = hl.attach({ book, study, ...o }); };
+  const shared = {
+    toc: content.toc,
+    redrawMarks: () => hand?.layer.draw(),
+    resetMarks: () => hand?.layer.reset(),
+    toggleArea: () => hand?.toggleArea(),
+    flash: (m) => {
+      const r = hand?.layer.flash(m), s = document.querySelector('.stage');
+      if (r && s) { const b = s.getBoundingClientRect(); s.scrollBy({ top: r.top - b.top - b.height / 3, left: r.left < b.left || r.right > b.right ? r.left - b.left - 20 : 0 }); }
+    },
+  };
 
   if (content.pdf) {
     const doc = await openPdf(content.pdf);
     return {
-      toc: content.toc,
+      ...shared,
+      async text(n) { return (await (await doc.getPage(n)).getTextContent()).items.map((i) => i.str ?? '').join(''); },
       async show(n) {
         const mine = ++job;
         task?.cancel();
@@ -466,19 +462,26 @@ async function openBook(book, stage, onJump) {
         const canvas = h('canvas', { class: `pdf ${settings.invertPdf ? 'invert' : ''}`, role: 'img', 'aria-label': `Page ${n}` });
         canvas.width = Math.floor(viewport.width); canvas.height = Math.floor(viewport.height);
         canvas.style.width = `${width}px`;
+        const words = h('div', { class: 'textLayer' });
+        const wrap = h('div', { class: 'pdfpage', style: `width:${width}px;--total-scale-factor:${width / base.width}` }, canvas, words);
         task = p.render({ canvas, viewport });
         try { await task.promise; } catch (e) { if (e?.name === 'RenderingCancelledException') return; throw e; }
         if (mine !== job) return;
-        stage.replaceChildren(canvas);
+        const layer = new (getPdfjs().TextLayer)({ textContentSource: p.streamTextContent(), container: words, viewport: p.getViewport({ scale: width / base.width }) });
+        await layer.render().catch((e) => console.warn('No text on this page', e)); // still readable as a picture
+        if (mine !== job) return;
+        stage.replaceChildren(wrap);
         stage.scrollTo(0, 0);
+        attach({ page: n, wrap, text: words, root: document, canvas });
       },
-      close() { job++; task?.cancel(); doc.loadingTask.destroy(); },
+      close() { job++; hand?.destroy(); task?.cancel(); doc.loadingTask.destroy(); },
     };
   }
 
   const bookCss = adaptCss(content.css);
   return {
-    toc: content.toc,
+    ...shared,
+    async text(n) { return new DOMParser().parseFromString(content.pages[n - 1], 'text/html').body.textContent; },
     async show(n, anchor) {
       const host = h('div', { class: 'host' });
       const root = host.attachShadow({ mode: 'open' });
@@ -490,7 +493,9 @@ async function openBook(book, stage, onJump) {
         const url = content.res[el.dataset.res];
         if (url) el.setAttribute(el.localName === 'img' ? 'src' : 'href', url);
       }
-      root.append(h('style', {}, BOOK_CSS), h('style', {}, bookCss), h('style', {}, overrideCss()), frag);
+      const wrap = h('div', { style: 'position:relative' });
+      wrap.append(frag);
+      root.append(h('style', {}, BOOK_CSS), h('style', {}, bookCss), h('style', {}, overrideCss()), wrap);
       root.addEventListener('click', (e) => {
         const a = e.target.closest?.('a');
         const href = a && (a.getAttribute('href') || a.getAttribute('xlink:href'));
@@ -505,25 +510,42 @@ async function openBook(book, stage, onJump) {
       });
       stage.replaceChildren(host);
       stage.scrollTo(0, 0);
+      attach({ page: n, wrap, text: wrap.querySelector('.body') || wrap, root });
       if (anchor) root.getElementById(anchor)?.scrollIntoView();
     },
-    close() {},
+    close() { hand?.destroy(); },
   };
 }
 
-function readerShell(title, onBack, extra = []) {
+function readerShell(title, onBack) {
   const stage = h('div', { class: 'stage', tabindex: '-1' }, h('p', { class: 'center muted' }, 'Opening…'));
   const bar = h('div', { class: 'bottombar' });
   const state = { redraw() {} };
-  const size = (dir, label, text) => h('button', { class: 'plain', 'aria-label': label, title: label, onclick: safe(async () => {
+  const tools = h('span', { class: 'tools' });
+  $app.replaceChildren(h('header', { class: 'topbar' }, h('button', { class: 'plain ibtn', onclick: onBack, 'aria-label': 'Back' }, '←'),
+    h('span', { class: 'title' }, title), tools,
+    h('button', { class: 'plain ibtn aa', title: 'Text and theme', 'aria-label': 'Text and theme', onclick: () => lookDialog(state) }, 'Aa')), stage, bar);
+  return { stage, bar, state, tools };
+}
+
+function lookDialog(state) {
+  const box = h('div', { class: 'look' });
+  const set = (patch) => safe(async () => { await saveSettings(patch()); draw(); await state.redraw(); });
+  const seg = (label, key, options) => [h('span', { class: 'muted small' }, label), h('div', { class: 'seg', role: 'group', 'aria-label': label }, options.map(([v, text]) =>
+    h('button', { 'aria-pressed': String(settings[key] === v), class: key === 'theme' ? `t-${v}` : v === 'serif' ? 'f-serif' : '', onclick: set(() => ({ [key]: v })) }, text)))];
+  const draw = () => {
     const key = state.isPdf ? 'zoom' : 'font';
-    await saveSettings({ [key]: Math.min(300, Math.max(60, settings[key] + dir * 10)) });
-    await state.redraw();
-  }) }, text);
-  const tools = h('span', { class: 'row' }, extra);
-  $app.replaceChildren(h('header', { class: 'topbar' }, h('button', { class: 'plain', onclick: onBack, 'aria-label': 'Back' }, '←'),
-    h('span', { class: 'title' }, title), tools, size(-1, 'Smaller', 'A−'), size(1, 'Larger', 'A+')), stage, bar);
-  return { stage, bar, state };
+    const step = (d, label, text) => h('button', { 'aria-label': label, onclick: set(() => ({ [key]: Math.min(300, Math.max(60, settings[key] + d * 10)) })) }, text);
+    box.replaceChildren(...[
+      h('span', { class: 'muted small' }, state.isPdf ? 'Zoom' : 'Text size'),
+      h('div', { class: 'seg' }, step(-1, 'Smaller', 'A−'), h('output', {}, `${settings[key]}%`), step(1, 'Larger', 'A+')),
+      ...seg('Theme', 'theme', [['auto', 'Auto'], ['light', 'Light'], ['sepia', 'Sepia'], ['dark', 'Dark'], ['black', 'Black']]),
+      ...(state.isPdf ? [] : [...seg('Font', 'readFont', [['book', 'Original'], ['serif', 'Serif'], ['sans', 'Sans']]),
+        ...seg('Line spacing', 'spacing', [[0, 'Original'], [1.4, 'Tight'], [1.7, 'Normal'], [2, 'Wide']])])]);
+  };
+  draw();
+  const d = dialog('Text and theme', box, h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'primary', onclick: () => d.close() }, 'Done')));
+  d.classList.add('sheet');
 }
 
 /** Keyboard, swipe and resize handling shared by reading and studying. Returns an unbind function. */
@@ -544,7 +566,7 @@ function bindReader(stage, { next, prev, key, redraw }) {
   let sx = null, sy;
   stage.addEventListener('touchstart', (e) => { sx = e.touches.length === 1 && stage.scrollWidth <= stage.clientWidth + 2 ? e.touches[0].clientX : null; sy = e.touches[0].clientY; }, { ...o, passive: true });
   stage.addEventListener('touchend', (e) => {
-    if (sx == null || !getSelection().isCollapsed) return;
+    if (sx == null || document.querySelector('.pop, .areapad')) return; // selecting, not swiping
     const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
     if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) (dx < 0 ? next : prev)();
   }, o);
@@ -555,11 +577,14 @@ function bindReader(stage, { next, prev, key, redraw }) {
 
 const DWELL = 3000; // a page counts as read after this long, or as soon as you turn it
 
-async function readView(book, mine) {
+async function readView(book, mine, at, markId) {
   const covered = coveredSet(book.id);
-  let n = Math.min(book.pos, book.total), dwell;
+  let n = at >= 1 && at <= book.total ? at : Math.min(book.pos, book.total), dwell;
+  let target = marks.find((m) => m.id === markId); // opened from a highlight
+  let peek = !!target; // looking up a highlight is not reading the page
+  if (at) history.replaceState(null, '', `#/read/${book.id}`);
   const back = () => { if (book.read.length) addDialog(book, () => go(`#/file/${book.id}`), true); else go(`#/file/${book.id}`); };
-  const { stage, bar, state } = readerShell(book.title, back);
+  const { stage, bar, state, tools } = readerShell(book.title, back);
   const view = await openBook(book, stage, (p, id) => jump(p, id));
   if (mine !== routeId) { view.close(); return; }
   state.isPdf = book.type === 'pdf';
@@ -569,12 +594,9 @@ async function readView(book, mine) {
   input.addEventListener('change', () => { const v = Math.round(+input.value); if (v >= 1 && v <= book.total) jump(v); else input.value = n; });
   const prevBtn = h('button', { onclick: () => prev() }, '‹ Prev'), nextBtn = h('button', { onclick: () => next() }, 'Next ›');
   bar.append(prevBtn, input, h('span', { class: 'muted' }, `/ ${book.total}`), nextBtn, addBtn);
-  if (view.toc?.length) {
-    const sel = h('select', { 'aria-label': 'Contents' }, h('option', { value: '' }, 'Contents'),
-      view.toc.map((t) => h('option', { value: t.page }, `${'\u2003'.repeat(Math.min(t.depth, 4))}${t.label} — ${t.page}`)));
-    sel.addEventListener('change', () => { if (sel.value) jump(+sel.value); sel.value = ''; sel.blur(); });
-    document.querySelector('.topbar .title').after(sel);
-  }
+  if (state.isPdf) tools.append(iconButton('area', 'Highlight an area', () => view.toggleArea()));
+  tools.append(iconButton('menu', 'Contents, highlights and search', () => hl.panel({ book, toc: view.toc, searchText: view.text, changed: view.redrawMarks,
+    jump: (p, anchor, mark) => { target = mark; if (p === n) draw(anchor); else jump(p, anchor); } })));
 
   const refresh = () => {
     input.value = n;
@@ -590,12 +612,14 @@ async function readView(book, mine) {
   const draw = safe(async (anchor) => {
     clearTimeout(dwell);
     refresh();
+    const page = n;
     await view.show(n, anchor);
     clearTimeout(dwell);
-    if (mine === routeId) dwell = setTimeout(markRead, DWELL);
+    if (target && mine === routeId && page === n) { view.flash(target); target = null; }
+    if (mine === routeId && !peek) dwell = setTimeout(markRead, DWELL);
   });
-  const jump = (p, anchor) => { n = p; book.pos = n; book.posMod = Date.now(); db.put('books', book).catch(fail); draw(anchor); };
-  const next = () => { markRead(); if (n < book.total) jump(n + 1); };
+  const jump = (p, anchor) => { n = p; peek = false; book.pos = n; book.posMod = Date.now(); db.put('books', book).catch(fail); draw(anchor); };
+  const next = () => { if (!peek) markRead(); if (n < book.total) jump(n + 1); };
   const prev = () => { if (n > 1) jump(n - 1); };
   state.redraw = () => draw();
   const unbind = bindReader(stage, { next, prev, redraw: () => draw() });
@@ -660,13 +684,21 @@ async function studyView(inScope, home, mine) {
     card = force || pool()[0];
     if (!card) { view?.close(); view = null; return finished(home, undoLast); }
     const book = bookOf(card.bookId);
-    ({ stage, bar, state } = readerShell(book.title, () => go(home)));
+    let tools;
+    ({ stage, bar, state, tools } = readerShell(book.title, () => go(home)));
+    const hide = iconButton('hide', 'Hide highlights to test yourself', safe(async () => {
+      await saveSettings({ hideMarks: !settings.hideMarks });
+      hide.setAttribute('aria-pressed', String(settings.hideMarks));
+      toast(settings.hideMarks ? 'Highlights are covered. Recall each one, then tap to check' : 'Highlights are visible', 3000);
+      view?.resetMarks();
+    }), { 'aria-pressed': String(settings.hideMarks) });
+    tools.append(hide);
     if (viewId !== book.id || !view) {
       view?.close(); view = null;
       viewId = book.id;
       const v = await openBook(book, { // the stage is rebuilt for each card, so always use the current one
         get clientWidth() { return stage.clientWidth; }, replaceChildren: (...k) => stage.replaceChildren(...k), scrollTo: (...a) => stage.scrollTo(...a),
-      }, (p, id) => { if (p >= card.from && p <= card.to) { n = p; draw(id); } else toast(`That link goes to page ${p}, outside this set`); });
+      }, (p, id) => { if (p >= card.from && p <= card.to) { n = p; draw(id); } else toast(`That link goes to page ${p}, outside this set`); }, true);
       if (mine !== routeId) { v.close(); return; }
       view = v;
     }
@@ -760,7 +792,7 @@ function settingsView() {
   const ed = scheduleEditor(settings);
   const move = h('input', { type: 'checkbox' });
   const field = (label, el, hint) => h('label', { class: 'field' }, h('span', {}, label), el, hint ? h('span', { class: 'muted small', style: 'font-weight:400' }, hint) : null);
-  const theme = h('select', { onchange: safe(() => saveSettings({ theme: theme.value })) }, ['auto', 'light', 'dark'].map((x) => h('option', { value: x }, x[0].toUpperCase() + x.slice(1))));
+  const theme = h('select', { onchange: safe(() => saveSettings({ theme: theme.value })) }, ['auto', 'light', 'sepia', 'dark', 'black'].map((x) => h('option', { value: x }, x[0].toUpperCase() + x.slice(1))));
   theme.value = settings.theme;
   const number = (key, min, max) => {
     const el = h('input', { type: 'number', min, max, value: settings[key] });
@@ -904,7 +936,7 @@ function reminder(hhmm) {
 async function backup() {
   toast('Preparing backup…', 600000);
   const zip = new (await loadZip())();
-  zip.file('data.json', JSON.stringify({ app: 'page-repeat', version: 2, decks, books, cards, log: await db.all('log'), settings }));
+  zip.file('data.json', JSON.stringify({ app: 'page-repeat', version: 3, decks, books, marks, cards, log: await db.all('log'), settings }));
   for (const b of books) {
     const { pdf, ...rest } = await db.get('contents', b.id);
     zip.file(`contents/${b.id}.json`, JSON.stringify(rest));
@@ -927,7 +959,7 @@ const restore = safe(async (file) => {
   const zip = await (await loadZip()).loadAsync(file).catch(bad);
   let data;
   try { data = JSON.parse(await zip.file('data.json').async('string')); } catch { bad(); }
-  if (data?.app !== 'page-repeat' || ![1, 2].includes(data.version) || ![data.books, data.cards, data.log, data.decks ?? []].every(Array.isArray)) bad();
+  if (data?.app !== 'page-repeat' || ![1, 2, 3].includes(data.version) || ![data.books, data.cards, data.log, data.decks ?? [], data.marks ?? []].every(Array.isArray)) bad();
   if ((books.length || decks.length) && !await confirmBox('Restore backup?', `This replaces the ${plural(books.length, 'file')} and all decks in this browser with the ${plural(data.books.length, 'file')} in the backup${syncing.on ? ', and on every device you sync' : ''}.`, 'Replace')) return;
   toast('Restoring…', 600000);
   const contents = [];
@@ -942,7 +974,7 @@ const restore = safe(async (file) => {
     tx.contents.clear();
     contents.forEach((x) => tx.contents.put(x));
     for (const name of SYNCED) {
-      const list = data[name] || [], keep = new Set(list.map((x) => x.id)); // backups from version 1 have no decks
+      const list = data[name] || [], keep = new Set(list.map((x) => x.id)); // older backups have no decks or highlights
       current[name].filter((id) => !keep.has(id)).forEach((id) => tx[name].delete(id));
       list.forEach((x) => tx[name].put(x));
     }

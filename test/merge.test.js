@@ -46,3 +46,9 @@ test('untouched default settings never override chosen ones', () => {
   assert.equal('font' in chosen, false);
   assert.equal(both(lib({ settings: sharedSettings({ steps: '1d' }) }), lib({ settings: chosen })).settings.steps, '2d');
 });
+
+test('highlights merge like other records and go with their book', () => {
+  const mark = (id, mod) => ({ id, bookId: 'b', mod });
+  assert.equal(both(lib({ marks: [mark('1', 1)] }), lib({ marks: [mark('2', 1)] })).marks.length, 2);
+  assert.equal(both(lib({ marks: [mark('1', 1)] }), lib({ books: [], tomb: [{ key: 'books/b', mod: 5 }] })).marks.length, 0);
+});

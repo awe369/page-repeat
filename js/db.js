@@ -7,6 +7,7 @@ const STORES = {
   contents: { keyPath: 'id' }, // {pages, css, toc, anchors, res} or {pdf: Blob, toc}; never changes once added
   cards: { keyPath: 'id' },
   log: { keyPath: 'id' },
+  marks: { keyPath: 'id' },    // highlights: page, start/end/text or box/img, color, style, note
   kv: { keyPath: 'key' },      // 'settings', and 'sync' (this device only)
   tomb: { keyPath: 'key' },    // deleted records, so sync can delete them elsewhere
 };
@@ -16,7 +17,7 @@ export const events = { blocked() {}, changed() {} };
 let opening;
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const r = indexedDB.open('page-repeat', 3); // 1: first release, 2: decks, 3: sync
+    const r = indexedDB.open('page-repeat', 4); // 1: first release, 2: decks, 3: sync, 4: highlights
     r.onupgradeneeded = () => {
       for (const [n, o] of Object.entries(STORES)) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, o);
     };

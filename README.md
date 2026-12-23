@@ -27,6 +27,23 @@ Default steps: `1d 3d 7d 1mo`. **Settings → Repetition steps** mein kuch bhi l
 
 Aakhri step ke baad teen option hain: wahi gap repeat, gap badhate jao, ya khatam. Kisi deck ya file ke alag steps ke liye uske saamne ⚙ dabao. File ke steps sabse pehle maane jaate hain, phir deck ke, phir Settings wale.
 
+## Highlights aur notes
+
+PDF, EPUB, Word, HTML, TXT: sabmein chalta hai. Shabd select karo aur rang chuno.
+
+- **5 rang, underline aur note.** Highlight par tap karke rang badlo, note likho, copy karo, suno, translate karo ya delete karo (Undo milta hai).
+- **Scanned PDF ya diagram:** upar box wale icon se us hisse par box kheecho; wo picture ki tarah save hota hai.
+- **Khud ka test:** revision mein aankh wala icon dabao. Saare highlights dhak jaate hain; pehle yaad karo, phir tap karke check karo.
+- **Highlights tab:** sab ek jagah, search, rang aur deck/file ka filter. Quote par tap karo to wahi page khulta hai.
+- **Export:** EPUB (cover ke saath), Anki cards (fill in the blank), Markdown, web page, CSV, ya copy. Jo filter laga hai wahi export hota hai.
+- **Quote picture:** kisi highlight ki sundar image banao aur share karo.
+
+Reader mein ☰ se contents, highlights aur file mein search; **Aa** se size, font, line spacing aur theme (Light, Sepia, Dark, Black).
+
+Keyboard: select karke `1`-`5` rang, `H` pichhla rang, `N` note, `Esc` band.
+
+Translate dabane par sirf wo shabd Google Translate par jaate hain. Baaki sab aapke browser (aur sync chalu ho to aapke private repo) mein rehta hai.
+
 ## Data kahan rehta hai
 
 Kitaabein aur progress aapke browser mein save hote hain, is repo mein kabhi nahi. Browser ka site data clear kiya to wahan se sab mit jaayega, isliye sync chalu karo ya **Settings → Save backup** lete raho.
@@ -65,4 +82,4 @@ npm start   # http://localhost:8000
 npm test    # scheduler tests
 ```
 
-`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
+`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/export.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
