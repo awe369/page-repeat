@@ -4,7 +4,7 @@ import { merge, canonical, sharedSettings, SYNCED } from './merge.js';
 const STORES = {
   decks: { keyPath: 'id' },    // name, opts
   books: { keyPath: 'id' },    // title, type, total, pos, read[], opts, deckId (absent = on its own)
-  contents: { keyPath: 'id' }, // {pages, css, toc, anchors, res} or {pdf: Blob, toc}; never changes once added
+  contents: { keyPath: 'id' }, // {pages, css, toc, anchors, res, docx?: the Word file as a data URL} or {pdf: Blob, toc}; never changes once added
   cards: { keyPath: 'id' },
   log: { keyPath: 'id' },
   marks: { keyPath: 'id' },    // highlights: page, start/end/text or box/img, color, style, note

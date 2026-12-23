@@ -198,7 +198,9 @@ async function docx(file, limit, title) {
   await script('mammoth.browser.min.js');
   const out = await window.mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() })
     .catch(() => { throw new Error('This Word file is damaged or password-protected'); });
-  return fromHtml(out.value, limit, 'docx', title);
+  const book = fromHtml(out.value, limit, 'docx', title);
+  book.content.docx = await dataUrl(file); // the file itself, so highlights can be written into it later
+  return book;
 }
 
 async function pdf(file, title) {

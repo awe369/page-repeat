@@ -3,9 +3,10 @@ import { h, uid, plural, toast, safe, dialog, download, icon, iconButton, copyTe
 import { COLORS, colorOf, currentRange, toOffsets, readable, context, createLayer, areaPicker, crop } from './marks.js';
 import * as out from './export.js';
 import { CARD_THEMES, drawCard, coverImage } from './card.js';
-import { loadZip } from './importers.js';
+import { loadZip, importFile } from './importers.js';
 import { annotate } from './pdfmarks.js';
 import { highlightedEpub } from './bookepub.js';
+import { bookText, highlightedDocx } from './bookdocx.js';
 import * as db from './db.js';
 
 /** app: { marks(), books(), bookOf(id), deckOf(book), decks(), settings(), saveSettings(), save(mark), remove(mark), isDark(), go(hash) } */
@@ -297,6 +298,33 @@ export function panel({ book, toc, jump, searchText, changed }) {
 }
 
 // ---------- export ----------
+/** Ask for a Word file that was added before the app kept originals. */
+const askOriginal = (title) => new Promise((res, rej) => {
+  const input = h('input', { type: 'file', accept: '.docx', hidden: true });
+  let file = null;
+  input.addEventListener('change', () => { [file] = input.files; if (file) d.close(); });
+  const d = dialog('Choose the original Word file',
+    h('p', {}, `"${title}" was added before this app kept Word files. Choose the same .docx once, and highlights will be written into a copy of it.`), input,
+    h('div', { class: 'row' }, h('button', { onclick: () => d.close() }, 'Cancel'), h('button', { class: 'primary', onclick: () => input.click() }, 'Choose File')));
+  d.addEventListener('close', () => (file ? res(file) : rej(new Error('Nothing was exported'))));
+});
+
+async function wordCopy(content, g) {
+  const JSZip = await loadZip();
+  if (content.docx) {
+    const bytes = Uint8Array.from(atob(content.docx.slice(content.docx.indexOf(',') + 1)), (c) => c.charCodeAt(0));
+    return highlightedDocx({ file: new Blob([bytes]), content, marks: g.marks, JSZip });
+  }
+  toast('Waiting for the Word file', 1500);
+  const file = await askOriginal(g.title);
+  toast('Reading the Word file…', 600000);
+  const { content: fresh } = await importFile(file, app.settings().pageChars);
+  const r = await highlightedDocx({ file, content, marks: g.marks, JSZip });
+  if (bookText(fresh.pages) === bookText(content.pages)) await db.putLocal('contents', { ...content, docx: fresh.docx }); // do not ask again
+  else if (r.missed > g.marks.length / 2) throw new Error(`This does not look like "${g.title}". Choose the file you added to the app`);
+  return r;
+}
+
 export function exportDialog(list) {
   if (!list.length) { toast('No highlights to export'); return; }
   const groups = [];
@@ -307,7 +335,7 @@ export function exportDialog(list) {
   const title = groups.length === 1 ? groups[0].title : 'My Highlights';
   const clean = (s) => s.replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'highlights';
   const file = (ext) => `${clean(groups.length === 1 ? `${title} highlights` : title)}.${ext}`;
-  const pdfs = groups.filter((g) => g.book.type === 'pdf'), texts = groups.filter((g) => g.book.type !== 'pdf');
+  const pdfs = groups.filter((g) => g.book.type === 'pdf'), texts = groups.filter((g) => g.book.type !== 'pdf'), wordFiles = groups.filter((g) => g.book.type === 'docx');
   const save = (data, type, ext) => download(new Blob([data], { type }), file(ext));
   const words = list.filter((m) => m.quote).length;
   const choice = (label, about, run) => h('button', { class: 'choice', onclick: safe(async () => {
@@ -316,7 +344,7 @@ export function exportDialog(list) {
     try { await run(); d.close(); } finally { all.forEach((b) => { b.disabled = false; }); }
   }) }, h('b', {}, label), h('span', { class: 'muted small' }, about));
   /** Whole files with the highlights inside; several go into one ZIP. */
-  const copies = (which, ext, make) => (which.length ? choice(which.length > 1 ? `${which.length} ${ext.toUpperCase()}s with highlights` : `${ext.toUpperCase()} with highlights`,
+  const copies = (which, kind, ext, make) => (which.length ? choice(which.length > 1 ? `${which.length} ${kind}s with highlights` : `${kind} with highlights`,
     which.length > 1 ? 'Each whole file with highlights and notes inside, in one ZIP' : `The whole file, highlights and notes inside${groups.length > 1 ? `: ${which[0].title}` : ''}`, async () => {
       const done = new Map();
       let missed = 0;
@@ -340,8 +368,9 @@ export function exportDialog(list) {
       toast(missed ? `Saved, but ${plural(missed, 'highlight')} could not be placed on the page` : 'Saved to your downloads', missed ? 7000 : 2500);
     }) : null);
   const d = dialog(`Export ${plural(list.length, 'highlight')}`, h('div', { class: 'choices' },
-    copies(pdfs, 'pdf', async (content, g) => { const r = await annotate(content.pdf, g.marks); return { blob: new Blob([r.bytes], { type: 'application/pdf' }), missed: r.missed }; }),
-    copies(texts, 'epub', async (content, g) => highlightedEpub({ title: g.title, content, marks: g.marks, JSZip: await loadZip(), id: uid() })),
+    copies(pdfs, 'PDF', 'pdf', async (content, g) => { const r = await annotate(content.pdf, g.marks); return { blob: new Blob([r.bytes], { type: 'application/pdf' }), missed: r.missed }; }),
+    copies(wordFiles, 'Word file', 'docx', wordCopy),
+    copies(texts, 'EPUB', 'epub', async (content, g) => highlightedEpub({ title: g.title, content, marks: g.marks, JSZip: await loadZip(), id: uid() })),
     choice('Highlights only, EPUB', 'Just your highlights, for Kindle and KOReader', async () => {
       const cover = coverImage(title === 'My Highlights' ? title : groups[0].title, plural(list.length, 'highlight'));
       download(await out.epub(groups, `${title}${title === 'My Highlights' ? '' : ': Highlights'}`, cover, await loadZip(), uid()), file('epub'));
