@@ -95,7 +95,7 @@ export function context(full, { start, end }) {
 }
 
 /** One rectangle per line of text, relative to `wrap`. */
-function lineRects(text, { start, end }, box) {
+export function lineRects(text, { start, end }, box) {
   const out = [];
   for (const { node, at } of textNodes(text)) {
     if (at + node.length <= start || at >= end) continue;

@@ -14,6 +14,7 @@ function script(file) {
   return loaded[file];
 }
 export const loadZip = async () => { await script('jszip.min.js'); return window.JSZip; };
+export const loadPdfLib = async () => { await script('pdf-lib.min.js'); return window.PDFLib; };
 
 let pdfjs;
 export async function openPdf(blob) {

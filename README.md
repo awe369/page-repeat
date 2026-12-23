@@ -35,6 +35,7 @@ PDF, EPUB, Word, HTML, TXT: sabmein chalta hai. Shabd select karo aur rang chuno
 - **Scanned PDF ya diagram:** upar box wale icon se us hisse par box kheecho; wo picture ki tarah save hota hai.
 - **Khud ka test:** revision mein aankh wala icon dabao. Saare highlights dhak jaate hain; pehle yaad karo, phir tap karke check karo.
 - **Highlights tab:** sab ek jagah, search, rang aur deck/file ka filter. Quote par tap karo to wahi page khulta hai.
+- **PDF ke andar highlights:** Export mein *PDF with highlights* chuno. Highlight, underline, box aur note asli PDF annotations ban jaate hain, jo doosre PDF apps mein bhi dikhte aur edit hote hain. Ye nayi copy hoti hai; original file nahi badalti. Changes se protected PDF par ye nahi chalta.
 - **Export:** EPUB (cover ke saath), Anki cards (fill in the blank), Markdown, web page, CSV, ya copy. Jo filter laga hai wahi export hota hai.
 - **Quote picture:** kisi highlight ki sundar image banao aur share karo.
 
@@ -82,4 +83,4 @@ npm start   # http://localhost:8000
 npm test    # scheduler tests
 ```
 
-`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/export.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
+`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/export.js` aur `js/pdfmarks.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
