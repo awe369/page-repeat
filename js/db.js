@@ -1,6 +1,7 @@
 // Thin promise wrapper over IndexedDB. Everything the user adds lives here, in their browser.
 const STORES = {
-  books: { keyPath: 'id' },    // title, type, total, pos, read[], opts
+  decks: { keyPath: 'id' },    // name, opts
+  books: { keyPath: 'id' },    // title, type, total, pos, read[], opts, deckId (absent = on its own)
   contents: { keyPath: 'id' }, // {pages, css, toc, anchors, res} or {pdf: Blob, toc}
   cards: { keyPath: 'id' },
   log: { keyPath: 'id' },
@@ -9,11 +10,18 @@ const STORES = {
 export const STORE_NAMES = Object.keys(STORES);
 
 let opening;
+export const events = { blocked() {} };
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const r = indexedDB.open('page-repeat', 1);
-    r.onupgradeneeded = () => { for (const [n, o] of Object.entries(STORES)) r.result.createObjectStore(n, o); };
-    r.onsuccess = () => resolve(r.result);
+    const r = indexedDB.open('page-repeat', 2); // 1: first release, 2: decks
+    r.onupgradeneeded = () => {
+      for (const [n, o] of Object.entries(STORES)) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, o);
+    };
+    r.onblocked = () => events.blocked(); // continues by itself once the other tab closes
+    r.onsuccess = () => {
+      r.result.onversionchange = () => { r.result.close(); opening = null; }; // let a newer version upgrade
+      resolve(r.result);
+    };
     r.onerror = () => { opening = null; reject(r.error); };
   });
   return opening;

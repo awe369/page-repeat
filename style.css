@@ -46,6 +46,10 @@ th { font-weight: 600; text-align: left; border-bottom: 1px solid var(--line); p
 td { padding: 4px 8px; }
 .decks tbody tr:hover, .browse tbody tr:hover { background: var(--hover); }
 .num { text-align: right; width: 58px; font-variant-numeric: tabular-nums; }
+.deckname { display: flex; align-items: center; }
+.deckname .link { font-weight: 600; }
+.toggle { width: 26px; padding: 4px 0; flex: none; }
+.decks td.indent { padding-left: 42px; }
 .gear { width: 40px; text-align: right; }
 .decks td:first-child { overflow-wrap: anywhere; }
 .link { background: none; border: 0; padding: 6px 0; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
@@ -83,7 +87,7 @@ dialog .row { justify-content: flex-end; }
 .answer span { font-size: 12px; color: var(--muted); }
 .answers { display: flex; gap: 8px; }
 .answer button { min-width: 74px; }
-#toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: #111; color: #fff; padding: 9px 16px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: calc(100vw - 30px); z-index: 9; }
+#toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: #111; color: #fff; padding: 9px 16px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: calc(100vw - 30px); white-space: pre-line; z-index: 9; }
 #toast.on { opacity: 1; }
 @media (max-width: 560px) {
   .tabs a { padding: 9px 10px; font-size: 14px; }

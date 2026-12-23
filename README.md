@@ -6,10 +6,11 @@ Supported files: **PDF, EPUB, Word (.docx), HTML, TXT**
 
 ## Kaise use karein
 
-1. **Add File** se file daalo (ya drag & drop karo). Har file ek deck banti hai.
-2. Deck kholo, **Start Reading** dabao aur padho. App khud note karta hai ki kaunse pages padhe.
+1. **Create Deck** se apna deck banao, jaise "History", aur usmein **Add Files** se jitni chaho files daalo (ek saath kai chun sakte ho, ya drag & drop). Bina deck ke bhi file daal sakte ho.
+2. File kholo, **Start Reading** dabao aur padho. App khud note karta hai ki kaunse pages padhe.
 3. **Add to revision** dabao, ya wapas jao to app khud poochega. Pages `1-4` pehle se bhare milenge.
-4. Jis din pages due hon, deck list mein **Due** ka number dikhega. **Study All Due** dabao, pages padho, phir button chuno:
+   Pehle se daali hui files ko deck mein laane ke liye deck ke andar **Move Files Here** dabao.
+4. Jis din pages due hon, deck list mein **Due** ka number dikhega. Poore deck ke liye **Study Now**, ya sab decks ke liye **Study All Due** dabao, pages padho, phir button chuno:
 
 | Button | Kya hota hai |
 |---|---|
@@ -24,7 +25,7 @@ Keyboard: `←` `→` page badlo, `Space` scroll/next, `1`-`4` answer, `Ctrl+Z` 
 
 Default steps: `1d 3d 7d 1mo`. **Settings → Repetition steps** mein kuch bhi likho, jaise `1d 2d 5d 2w 1mo 3mo`. Neeche asli tareekhein dikhti hain. Har gap pichhli revision ke din se gina jaata hai.
 
-Aakhri step ke baad teen option hain: wahi gap repeat, gap badhate jao, ya khatam. Kisi ek deck ke alag steps ke liye uske saamne ⚙ dabao.
+Aakhri step ke baad teen option hain: wahi gap repeat, gap badhate jao, ya khatam. Kisi deck ya file ke alag steps ke liye uske saamne ⚙ dabao. File ke steps sabse pehle maane jaate hain, phir deck ke, phir Settings wale.
 
 ## Data kahan rehta hai
 
