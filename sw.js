@@ -14,7 +14,7 @@ self.addEventListener('fetch', (e) => {
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const res = await fetch(e.request);
+      const res = await fetch(e.request, { cache: 'no-cache' }); // never mix files of two versions from the browser cache
       if (res.status === 200) await cache.put(e.request, res.clone());
       return res;
     } catch (err) {
