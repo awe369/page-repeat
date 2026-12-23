@@ -36,7 +36,8 @@ PDF, EPUB, Word, HTML, TXT: sabmein chalta hai. Shabd select karo aur rang chuno
 - **Khud ka test:** revision mein aankh wala icon dabao. Saare highlights dhak jaate hain; pehle yaad karo, phir tap karke check karo.
 - **Highlights tab:** sab ek jagah, search, rang aur deck/file ka filter. Quote par tap karo to wahi page khulta hai.
 - **PDF ke andar highlights:** Export mein *PDF with highlights* chuno. Highlight, underline, box aur note asli PDF annotations ban jaate hain, jo doosre PDF apps mein bhi dikhte aur edit hote hain. Ye nayi copy hoti hai; original file nahi badalti. Changes se protected PDF par ye nahi chalta.
-- **Export:** EPUB (cover ke saath), Anki cards (fill in the blank), Markdown, web page, CSV, ya copy. Jo filter laga hai wahi export hota hai.
+- **EPUB ke andar highlights:** *EPUB with highlights* poori kitaab ki nayi EPUB banata hai, highlights rang mein aur notes `[1]` jaise link ke saath. Word, HTML aur TXT files ki bhi EPUB banti hai. Kitaab app mein rakhe text, images aur styling se dobara banti hai, isliye uske apne fonts nahi aate.
+- **Sirf highlights ka export:** EPUB (cover ke saath), Anki cards (fill in the blank), Markdown, web page, CSV, ya copy. Jo filter laga hai wahi export hota hai.
 - **Quote picture:** kisi highlight ki sundar image banao aur share karo.
 
 Reader mein ☰ se contents, highlights aur file mein search; **Aa** se size, font, line spacing aur theme (Light, Sepia, Dark, Black).
@@ -83,4 +84,4 @@ npm start   # http://localhost:8000
 npm test    # scheduler tests
 ```
 
-`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/export.js` aur `js/pdfmarks.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
+`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/export.js` aur `js/pdfmarks.js` / `js/bookepub.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.

@@ -4,6 +4,7 @@ import { importFile, openPdf, getPdfjs, loadZip, ACCEPT } from './importers.js';
 import { SHARED_SETTINGS, SYNCED } from './merge.js';
 import * as remote from './sync.js';
 import * as hl from './highlights.js';
+import { cleanPage } from './pages.js';
 
 import { h, uid, plural, toast, fail, safe, dialog, confirmBox, download, iconButton } from './ui.js';
 
@@ -485,10 +486,7 @@ async function openBook(book, stage, onJump, study = false) {
     async show(n, anchor) {
       const host = h('div', { class: 'host' });
       const root = host.attachShadow({ mode: 'open' });
-      const frag = window.DOMPurify.sanitize(content.pages[n - 1], {
-        RETURN_DOM_FRAGMENT: true, SANITIZE_DOM: false, ADD_ATTR: ['value'],
-        FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'textarea', 'video', 'audio', 'link'],
-      });
+      const frag = cleanPage(content.pages[n - 1]);
       for (const el of frag.querySelectorAll('[data-res]')) {
         const url = content.res[el.dataset.res];
         if (url) el.setAttribute(el.localName === 'img' ? 'src' : 'href', url);

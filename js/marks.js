@@ -7,7 +7,7 @@ export const colorOf = (m) => COLORS[m.color] || COLORS.yellow;
 
 const flat = (s) => s.replace(/\s/g, ' ');
 
-function textNodes(el) {
+export function textNodes(el) {
   const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), out = [];
   for (let n = w.nextNode(), at = 0; n; n = w.nextNode()) { out.push({ node: n, at }); at += n.length; }
   return out;

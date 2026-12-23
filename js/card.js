@@ -68,6 +68,7 @@ export function drawCard(canvas, { quote, title, page }, themeName) {
   for (const l of f.lines) { ctx.fillText(l, m, y); y += f.lead; }
 }
 
+/** Returns a JPEG data URL. */
 export function coverImage(title, sub) {
   const c = document.createElement('canvas'), w = 1200, h = 1800;
   c.width = w; c.height = h;
@@ -85,5 +86,5 @@ export function coverImage(title, sub) {
   ctx.fillStyle = '#ffffffc0';
   ctx.font = `44px ${SANS}`;
   ctx.fillText(sub, 120, h - 260);
-  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Could not draw the cover'))), 'image/jpeg', 0.88));
+  return c.toDataURL('image/jpeg', 0.88);
 }

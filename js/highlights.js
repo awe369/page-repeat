@@ -5,6 +5,7 @@ import * as out from './export.js';
 import { CARD_THEMES, drawCard, coverImage } from './card.js';
 import { loadZip } from './importers.js';
 import { annotate } from './pdfmarks.js';
+import { highlightedEpub } from './bookepub.js';
 import * as db from './db.js';
 
 /** app: { marks(), books(), bookOf(id), deckOf(book), decks(), settings(), saveSettings(), save(mark), remove(mark), isDark(), go(hash) } */
@@ -306,7 +307,7 @@ export function exportDialog(list) {
   const title = groups.length === 1 ? groups[0].title : 'My Highlights';
   const clean = (s) => s.replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'highlights';
   const file = (ext) => `${clean(groups.length === 1 ? `${title} highlights` : title)}.${ext}`;
-  const pdfs = groups.filter((g) => g.book.type === 'pdf');
+  const pdfs = groups.filter((g) => g.book.type === 'pdf'), texts = groups.filter((g) => g.book.type !== 'pdf');
   const save = (data, type, ext) => download(new Blob([data], { type }), file(ext));
   const words = list.filter((m) => m.quote).length;
   const choice = (label, about, run) => h('button', { class: 'choice', onclick: safe(async () => {
@@ -314,33 +315,35 @@ export function exportDialog(list) {
     all.forEach((b) => { b.disabled = true; }); // big files take a while
     try { await run(); d.close(); } finally { all.forEach((b) => { b.disabled = false; }); }
   }) }, h('b', {}, label), h('span', { class: 'muted small' }, about));
+  /** Whole files with the highlights inside; several go into one ZIP. */
+  const copies = (which, ext, make) => (which.length ? choice(which.length > 1 ? `${which.length} ${ext.toUpperCase()}s with highlights` : `${ext.toUpperCase()} with highlights`,
+    which.length > 1 ? 'Each whole file with highlights and notes inside, in one ZIP' : `The whole file, highlights and notes inside${groups.length > 1 ? `: ${which[0].title}` : ''}`, async () => {
+      const done = new Map();
+      let missed = 0;
+      for (const [i, g] of which.entries()) {
+        toast(`Writing ${i + 1} of ${which.length}…`, 600000);
+        const content = await db.get('contents', g.book.id);
+        if (!content) throw new Error(`"${g.title}" has not reached this device yet. Press Sync and try again`);
+        const r = await make(content, g);
+        missed += r.missed;
+        const base = clean(`${g.title} highlighted`);
+        let n = `${base}.${ext}`;
+        for (let k = 2; done.has(n); k++) n = `${base}-${k}.${ext}`;
+        done.set(n, r.blob);
+      }
+      if (done.size === 1) download(...[...done][0].reverse());
+      else {
+        const zip = new (await loadZip())();
+        for (const [n, blob] of done) zip.file(n, await blob.arrayBuffer());
+        download(await zip.generateAsync({ type: 'blob' }), `highlighted-${ext}s.zip`);
+      }
+      toast(missed ? `Saved, but ${plural(missed, 'highlight')} could not be placed on the page` : 'Saved to your downloads', missed ? 7000 : 2500);
+    }) : null);
   const d = dialog(`Export ${plural(list.length, 'highlight')}`, h('div', { class: 'choices' },
-    pdfs.length ? choice(pdfs.length > 1 ? `${pdfs.length} PDFs with highlights` : 'PDF with highlights',
-      pdfs.length > 1 ? 'Highlights and notes inside each PDF, in one ZIP' : `Highlights and notes inside the PDF${groups.length > 1 ? `, for ${pdfs[0].title}` : ''}`, async () => {
-        const done = [];
-        let missed = 0;
-        for (const [i, g] of pdfs.entries()) {
-          toast(`Writing ${i + 1} of ${pdfs.length}…`, 600000);
-          const content = await db.get('contents', g.book.id);
-          if (!content?.pdf) throw new Error(`"${g.title}" has not reached this device yet. Press Sync and try again`);
-          const r = await annotate(content.pdf, g.marks);
-          missed += r.missed;
-          done.push([`${clean(`${g.title} highlighted`)}.pdf`, r.bytes]);
-        }
-        if (done.length === 1) download(new Blob([done[0][1]], { type: 'application/pdf' }), done[0][0]);
-        else {
-          const zip = new (await loadZip())(), used = new Set();
-          for (const [name, bytes] of done) {
-            let n = name;
-            for (let k = 2; used.has(n); k++) n = name.replace(/\.pdf$/, `-${k}.pdf`);
-            used.add(n); zip.file(n, bytes);
-          }
-          download(await zip.generateAsync({ type: 'blob' }), 'highlighted-pdfs.zip');
-        }
-        toast(missed ? `Saved, but ${plural(missed, 'highlight')} could not be placed on the page` : 'Saved to your downloads', missed ? 7000 : 2500);
-      }) : null,
-    choice('EPUB', 'For Kindle, KOReader and other readers', async () => {
-      const cover = await coverImage(title === 'My Highlights' ? title : groups[0].title, plural(list.length, 'highlight'));
+    copies(pdfs, 'pdf', async (content, g) => { const r = await annotate(content.pdf, g.marks); return { blob: new Blob([r.bytes], { type: 'application/pdf' }), missed: r.missed }; }),
+    copies(texts, 'epub', async (content, g) => highlightedEpub({ title: g.title, content, marks: g.marks, JSZip: await loadZip(), id: uid() })),
+    choice('Highlights only, EPUB', 'Just your highlights, for Kindle and KOReader', async () => {
+      const cover = coverImage(title === 'My Highlights' ? title : groups[0].title, plural(list.length, 'highlight'));
       download(await out.epub(groups, `${title}${title === 'My Highlights' ? '' : ': Highlights'}`, cover, await loadZip(), uid()), file('epub'));
     }),
     choice('Anki cards', words < list.length ? 'Fill-in-the-blank cards. Boxed pictures are left out' : 'Fill-in-the-blank cards. Import the file in Anki', () => {
