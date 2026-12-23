@@ -1,0 +1,738 @@
+import * as db from './db.js';
+import * as S from './scheduler.js';
+import { importFile, openPdf, loadZip, ACCEPT } from './importers.js';
+
+// ---------- helpers ----------
+const $app = document.getElementById('app');
+
+/** h('button', {class:'x', onclick}, 'text', child) — text is always inserted as text, never HTML. */
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter((x) => x != null && x !== false));
+  return el;
+}
+const uid = () => crypto.randomUUID();
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+let toastTimer;
+function toast(msg, ms = 3500) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'on';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ''; }, ms);
+}
+const fail = (e) => { console.error(e); toast(e?.name === 'QuotaExceededError' ? 'Storage is full. Delete a deck and try again' : e?.message || String(e), 7000); };
+/** Wrap async handlers so errors reach the user. */
+const safe = (fn) => (...a) => Promise.resolve().then(() => fn(...a)).catch(fail);
+
+function dialog(title, ...kids) {
+  const d = h('dialog', { 'aria-label': title }, h('h2', {}, title), ...kids);
+  d.addEventListener('close', () => d.remove());
+  document.body.append(d);
+  d.showModal();
+  return d;
+}
+const confirmBox = (title, body, action) => new Promise((resolve) => {
+  let ok = false;
+  const d = dialog(title, h('p', {}, body), h('div', { class: 'row' },
+    h('button', { onclick: () => d.close() }, 'Cancel'),
+    h('button', { class: 'danger', onclick: () => { ok = true; d.close(); } }, action)));
+  d.addEventListener('close', () => resolve(ok));
+});
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  h('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// ---------- state ----------
+const DEFAULTS = { key: 'settings', ...S.DEFAULT_OPTS, rollover: 4, theme: 'auto', font: 100, zoom: 100, pageChars: 1500, invertPdf: true };
+let books = [], cards = [], settings = { ...DEFAULTS };
+let undo = null;
+
+async function load() {
+  const [b, c, s] = await Promise.all([db.all('books'), db.all('cards'), db.get('kv', 'settings')]);
+  books = b.sort((x, y) => x.title.localeCompare(y.title, undefined, { numeric: true }));
+  cards = c;
+  settings = { ...DEFAULTS, ...s };
+  applyTheme();
+}
+const today = () => S.dayNumber(new Date(), settings.rollover);
+const optsOf = (book) => book?.opts || settings;
+const cardsOf = (id) => cards.filter((c) => c.bookId === id);
+const bookOf = (id) => books.find((b) => b.id === id);
+const dateText = (day, o = { day: 'numeric', month: 'short', year: 'numeric' }) =>
+  new Date(day * 864e5).toLocaleDateString(undefined, { ...o, timeZone: 'UTC' });
+const whenText = (day) => { const n = day - today(); return n < 0 ? `${plural(-n, 'day')} late` : n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : dateText(day); };
+
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => settings.theme === 'dark' || (settings.theme === 'auto' && darkQuery.matches);
+function applyTheme() {
+  document.documentElement.dataset.theme = isDark() ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]').content = isDark() ? '#2c2c2c' : '#f5f5f5';
+}
+darkQuery.addEventListener('change', applyTheme);
+async function saveSettings(patch) { settings = { ...settings, ...patch }; await db.put('kv', settings); applyTheme(); }
+
+function coveredSet(bookId) {
+  const s = new Set();
+  for (const c of cardsOf(bookId)) for (let p = c.from; p <= c.to; p++) s.add(p);
+  return s;
+}
+const unread = (b) => b.total - coveredSet(b.id).size;
+
+// ---------- router ----------
+let cleanup = null, routeId = 0;
+const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
+const route = safe(async () => {
+  const mine = ++routeId;
+  cleanup?.(); cleanup = null;
+  document.querySelectorAll('dialog').forEach((d) => d.close());
+  await load();
+  if (mine !== routeId) return;
+  navigator.setAppBadge?.(S.queue(cards, today()).length).catch(() => {});
+  const [name = '', arg] = location.hash.replace(/^#\/?/, '').split('/');
+  const book = bookOf(arg);
+  if (name === 'deck' && book) return overview(book);
+  if (name === 'read' && book) return readView(book, mine);
+  if (name === 'study' && (book || arg === 'all')) return studyView(book, mine);
+  if (name === 'browse') return browseView();
+  if (name === 'stats') return statsView();
+  if (name === 'settings') return settingsView();
+  return deckList();
+});
+addEventListener('hashchange', route);
+
+function page(active, content, ...bottom) {
+  const tab = (hash, label) => h('a', { href: hash, 'aria-current': active === label ? 'page' : null }, label);
+  $app.replaceChildren(
+    h('nav', { class: 'tabs' }, tab('#/', 'Decks'), tab('#/browse', 'Browse'), tab('#/stats', 'Stats'), tab('#/settings', 'Settings')),
+    h('main', {}, content), bottom.length ? h('div', { class: 'bottombar' }, bottom) : '');
+}
+const num = (n, cls) => h('td', { class: `num ${n ? cls : 'zero'}` }, String(n));
+
+// ---------- deck list ----------
+function deckList() {
+  const t = today();
+  let totalDue = 0;
+  const rows = books.map((b) => {
+    const { learn, due } = S.counts(cardsOf(b.id), t);
+    totalDue += learn + due;
+    return h('tr', {},
+      h('td', {}, h('button', { class: 'link', onclick: () => go(`#/deck/${b.id}`) }, b.title)),
+      num(unread(b), 'n'), num(learn, 'l'), num(due, 'd'),
+      h('td', { class: 'gear' }, h('button', { class: 'plain', title: 'Options', 'aria-label': `Options for ${b.title}`, onclick: () => deckOptions(b) }, '⚙')));
+  });
+  const log = h('p', { class: 'center muted' }, totalDue ? `${plural(totalDue, 'page set')} to revise today`
+    : books.length ? 'Nothing left to revise today' : '');
+  page('Decks', h('div', { class: 'wrap' },
+    books.length
+      ? h('div', { class: 'box' }, h('table', { class: 'decks' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Deck'), h('th', { class: 'num', title: 'Pages you have not added to revision yet' }, 'New'),
+          h('th', { class: 'num', title: 'Page sets you answered Again today' }, 'Learn'), h('th', { class: 'num', title: 'Page sets to revise today' }, 'Due'), h('th', {}))),
+        h('tbody', {}, rows)))
+      : h('div', { class: 'box center' }, h('h1', {}, 'Add your first book'),
+        h('p', { class: 'muted' }, 'PDF, EPUB, Word (.docx), HTML or TXT. Read a few pages, and they come back to you on your schedule.')),
+    log),
+  h('button', { class: books.length ? '' : 'primary', onclick: pickFiles }, 'Add File'),
+  totalDue ? h('button', { class: 'primary', onclick: () => go('#/study/all') }, 'Study All Due') : null);
+}
+
+function pickFiles() {
+  const input = h('input', { type: 'file', multiple: true, accept: ACCEPT, hidden: true });
+  input.addEventListener('change', () => { addFiles([...input.files]); input.remove(); });
+  document.body.append(input); // Safari ignores detached inputs
+  input.click();
+}
+let adding = false;
+const addFiles = safe(async (files) => {
+  if (adding || !files.length) return;
+  adding = true;
+  const errors = [];
+  try {
+    navigator.storage?.persist?.().catch(() => {});
+    for (const f of files) {
+      toast(`Adding ${f.name}…`, 600000);
+      try {
+        const { content, ...meta } = await importFile(f, settings.pageChars);
+        const id = uid();
+        const book = { id, ...meta, pos: 1, read: [], opts: null, added: Date.now() };
+        await db.write(['books', 'contents'], (tx) => { tx.books.put(book); tx.contents.put({ id, ...content }); });
+      } catch (e) {
+        console.error(e);
+        errors.push(`${f.name}: ${e?.name === 'QuotaExceededError' ? 'not enough storage in this browser' : e.message}`);
+      }
+    }
+  } finally { adding = false; }
+  toast(errors.length ? errors.join('\n') : `${plural(files.length, 'deck')} added`, errors.length ? 9000 : 2500);
+  go('#/');
+});
+const inReader = () => /^#\/(read|study)/.test(location.hash);
+addEventListener('dragover', (e) => { e.preventDefault(); if (!inReader()) $app.classList.add('dropping'); });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) $app.classList.remove('dropping'); });
+addEventListener('drop', (e) => { e.preventDefault(); $app.classList.remove('dropping'); if (!inReader()) addFiles([...e.dataTransfer.files]); });
+
+// ---------- deck overview ----------
+function overview(b) {
+  const t = today(), mine = cardsOf(b.id).sort((x, y) => x.from - y.from);
+  const { learn, due } = S.counts(mine, t);
+  const waiting = b.read.length ? S.toRuns(b.read).map(S.fmtRange).join(', ') : '';
+  page('', h('div', { class: 'wrap' },
+    h('h1', {}, b.title),
+    h('p', { class: 'center muted small' }, `${b.type.toUpperCase()} · ${plural(b.total, 'page')} · steps ${optsOf(b).steps}`),
+    h('div', { class: 'counts' }, 'New pages:', h('b', { class: 'n' }, String(unread(b))), 'Learning:', h('b', { class: 'l' }, String(learn)), 'To revise:', h('b', { class: 'd' }, String(due))),
+    h('div', { class: 'row mid', style: 'margin-bottom:22px' },
+      learn + due ? h('button', { class: 'primary', onclick: () => go(`#/study/${b.id}`) }, 'Study Now') : null,
+      h('button', { class: learn + due ? '' : 'primary', onclick: () => go(`#/read/${b.id}`) }, b.pos > 1 || mine.length ? `Continue Reading (page ${b.pos})` : 'Start Reading')),
+    waiting ? h('div', { class: 'box row' }, h('span', { style: 'flex:1' }, `You read pages ${waiting} but have not added them to revision.`),
+      h('button', { onclick: () => addDialog(b, () => route()) }, 'Add')) : null,
+    mine.length ? h('div', { class: 'box scroll' }, h('table', { class: 'browse' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Pages'), h('th', {}, 'Next revision'), h('th', {}, 'Step'), h('th', {}))),
+      h('tbody', {}, mine.map(cardRow(false)))))
+      : h('p', { class: 'center muted' }, 'Pages you read will be listed here with their next revision date.')),
+  h('button', { onclick: () => deckOptions(b) }, 'Options'));
+}
+
+const cardState = (c) => (c.suspended ? 'Suspended' : c.done ? 'Finished' : whenText(c.due));
+const cardRow = (withDeck) => (c) => {
+  const b = bookOf(c.bookId), n = S.parseSteps(optsOf(b).steps).length;
+  return h('tr', {},
+    withDeck ? h('td', {}, b.title) : null,
+    h('td', {}, S.fmtRange([c.from, c.to])), h('td', { class: S.isDue(c, today()) ? 'd' : '' }, cardState(c)),
+    h('td', {}, c.learning ? 'Again' : c.step >= n ? 'Past last' : `${c.step + 1} of ${n}`),
+    withDeck ? h('td', {}, `${c.reps}`) : null,
+    h('td', { class: 'gear' }, h('button', { class: 'plain', 'aria-label': `Edit pages ${S.fmtRange([c.from, c.to])}`, title: 'Edit', onclick: () => editCard(c) }, '✎')));
+};
+
+function editCard(c) {
+  const b = bookOf(c.bookId);
+  const pages = h('input', { value: S.fmtRange([c.from, c.to]), inputmode: 'text' });
+  const due = h('input', { type: 'date', value: new Date(c.due * 864e5).toISOString().slice(0, 10) });
+  const err = h('p', { class: 'error' });
+  const save = (next) => db.put('cards', next).then(() => { d.close(); route(); });
+  const d = dialog(`${b.title}`,
+    h('label', { class: 'field' }, h('span', {}, 'Pages'), pages),
+    h('label', { class: 'field' }, h('span', {}, 'Next revision'), due), err,
+    h('div', { class: 'row' },
+      h('button', { class: 'danger', onclick: safe(async () => {
+        await db.write(['cards'], (tx) => tx.cards.delete(c.id)); d.close(); route();
+      }) }, 'Delete'),
+      h('button', { onclick: safe(() => save({ ...c, suspended: !c.suspended })) }, c.suspended ? 'Unsuspend' : 'Suspend'),
+      h('button', { class: 'primary', onclick: safe(async () => {
+        let r;
+        try { r = S.parseRanges(pages.value, b.total); if (r.length > 1) throw new Error('Enter one range, e.g. 1-4'); if (!due.valueAsNumber) throw new Error('Choose a date'); } catch (e) { err.textContent = e.message; return; }
+        const day = due.valueAsNumber / 864e5;
+        await save({ ...c, from: r[0][0], to: r[0][1], ...(day !== c.due && { due: day, done: false, learning: false, step: Math.max(0, c.step) }) });
+      }) }, 'Save')));
+}
+
+// ---------- schedule editor (used by Settings and per-deck options) ----------
+function scheduleEditor(o) {
+  const steps = h('input', { value: o.steps, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Steps' });
+  const after = h('select', {}, h('option', { value: 'repeat' }, 'Keep repeating the last step'), h('option', { value: 'grow' }, 'Keep growing the gap'), h('option', { value: 'finish' }, 'Finish, stop showing these pages'));
+  after.value = o.after;
+  const growth = h('input', { type: 'number', min: 1.1, max: 10, step: 0.1, value: o.growth });
+  const growthField = h('label', { class: 'field' }, h('span', {}, 'Multiply the gap by'), growth);
+  const preview = h('div', { class: 'preview', 'aria-live': 'polite' });
+  const value = () => {
+    const g = Number(growth.value);
+    S.parseSteps(steps.value);
+    if (after.value === 'grow' && !(g >= 1.1 && g <= 10)) throw new Error('Multiply by a number from 1.1 to 10');
+    return { steps: steps.value.trim(), after: after.value, growth: g || 2 };
+  };
+  const update = () => {
+    growthField.hidden = after.value !== 'grow';
+    try {
+      const v = value(), t = today(), out = [];
+      let c = S.newCard({}, v, t);
+      const shown = S.parseSteps(v.steps).length + (v.after === 'finish' ? 0 : 1);
+      for (let i = 0; i < Math.min(shown, 12) && !c.done; i++) { out.push(dateText(c.due, { day: 'numeric', month: 'short', year: c.due - t > 300 ? 'numeric' : undefined })); c = S.review(c, 'good', v, c.due); }
+      preview.className = 'preview';
+      preview.textContent = `Pages read today come back on: ${out.join(' → ')}${v.after === 'finish' ? '' : ' → …'}`;
+    } catch (e) { preview.className = 'preview error'; preview.textContent = e.message; }
+  };
+  [steps, after, growth].forEach((x) => x.addEventListener('input', update));
+  update();
+  return { value, el: h('div', {},
+    h('label', { class: 'field' }, h('span', {}, 'Repetition steps'), steps),
+    h('p', { class: 'muted small', style: 'margin:-8px 0 12px' }, 'd = days, w = weeks, mo = months, y = years. Add as many as you like.'),
+    preview, h('label', { class: 'field' }, h('span', {}, 'After the last step'), after), growthField) };
+}
+
+function deckOptions(b) {
+  const title = h('input', { value: b.title });
+  const custom = h('input', { type: 'checkbox' });
+  custom.checked = !!b.opts;
+  const ed = scheduleEditor(optsOf(b));
+  const move = h('input', { type: 'checkbox' });
+  const sync = () => { ed.el.hidden = !custom.checked; };
+  custom.addEventListener('change', sync); sync();
+  const err = h('p', { class: 'error' });
+  const d = dialog('Deck Options',
+    h('label', { class: 'field' }, h('span', {}, 'Name'), title),
+    h('label', { class: 'check' }, custom, h('span', {}, 'Use different steps for this deck')),
+    ed.el,
+    h('label', { class: 'check' }, move, h('span', {}, 'Also move pages already waiting to these steps')), err,
+    h('div', { class: 'row' },
+      h('button', { class: 'danger', onclick: safe(async () => {
+        if (!await confirmBox('Delete deck?', `"${b.title}" and its revision history will be deleted from this browser. This cannot be undone.`, 'Delete')) return;
+        const logs = (await db.all('log')).filter((l) => l.bookId === b.id);
+        await db.write(['books', 'contents', 'cards', 'log'], (tx) => {
+          tx.books.delete(b.id); tx.contents.delete(b.id);
+          cardsOf(b.id).forEach((c) => tx.cards.delete(c.id)); logs.forEach((l) => tx.log.delete(l.id));
+        });
+        d.close(); go('#/');
+      }) }, 'Delete'),
+      h('button', { onclick: () => d.close() }, 'Cancel'),
+      h('button', { class: 'primary', onclick: safe(async () => {
+        let opts = null;
+        try { if (custom.checked) opts = ed.value(); if (!title.value.trim()) throw new Error('Enter a name'); } catch (e) { err.textContent = e.message; return; }
+        const next = { ...b, title: title.value.trim(), opts };
+        await db.write(['books', 'cards'], (tx) => {
+          tx.books.put(next);
+          if (move.checked) cardsOf(b.id).forEach((c) => tx.cards.put(S.reschedule(c, optsOf(next))));
+        });
+        d.close(); route();
+      }) }, 'Save')));
+}
+
+// ---------- reader ----------
+const BOOK_CSS = `
+:host { all: initial; display: block; }
+.body { font: 1em/1.65 Georgia, "Noto Serif", "Noto Serif Devanagari", "Noto Sans Devanagari", serif; color: #111; }
+img, svg { max-width: 100%; height: auto; } svg { max-height: 85vh; }
+table { max-width: 100%; border-collapse: collapse; } td, th { padding: 4px 7px; }
+pre { white-space: pre-wrap; }
+`;
+// Our overrides come after the book's own CSS.
+const overrideCss = () => `
+.body { margin: 0 !important; padding: 0 !important; max-width: none !important; width: auto !important; height: auto !important; min-height: 0 !important; font-size: ${settings.font / 100 * 18}px !important; column-count: auto !important; }
+${isDark() ? '.body, .body * { color: #eee !important; background-color: transparent !important; background-image: none !important; border-color: #666 !important; } .body a { color: #93c5fd !important; }' : ''}`;
+// In a shadow root there is no <html>/<body>, so point those selectors at our wrapper.
+const adaptCss = (css) => css.replace(/:root\b/g, ':host').replace(/(^|[\s,{}>])(?:html|body)(?=[\s,{.:#>[]|$)/gi, '$1.body');
+
+/** Shows page n of a book inside `stage`. */
+async function openBook(book, stage, onJump) {
+  const content = await db.get('contents', book.id);
+  if (!content) throw new Error('This deck has lost its file. Delete it and add the file again');
+  let job = 0, task = null;
+
+  if (content.pdf) {
+    const doc = await openPdf(content.pdf);
+    return {
+      toc: content.toc,
+      async show(n) {
+        const mine = ++job;
+        task?.cancel();
+        const p = await doc.getPage(n);
+        if (mine !== job) return;
+        const base = p.getViewport({ scale: 1 });
+        const width = Math.max(200, Math.min(stage.clientWidth, 1000)) * settings.zoom / 100;
+        let ratio = Math.min(devicePixelRatio || 1, 3);
+        const area = width * width * base.height / base.width;
+        ratio = Math.min(ratio, Math.sqrt(16e6 / area)); // phones refuse larger canvases
+        const viewport = p.getViewport({ scale: width / base.width * ratio });
+        const canvas = h('canvas', { class: `pdf ${settings.invertPdf ? 'invert' : ''}`, role: 'img', 'aria-label': `Page ${n}` });
+        canvas.width = Math.floor(viewport.width); canvas.height = Math.floor(viewport.height);
+        canvas.style.width = `${width}px`;
+        task = p.render({ canvas, viewport });
+        try { await task.promise; } catch (e) { if (e?.name === 'RenderingCancelledException') return; throw e; }
+        if (mine !== job) return;
+        stage.replaceChildren(canvas);
+        stage.scrollTo(0, 0);
+      },
+      close() { job++; task?.cancel(); doc.loadingTask.destroy(); },
+    };
+  }
+
+  const bookCss = adaptCss(content.css);
+  return {
+    toc: content.toc,
+    async show(n, anchor) {
+      const host = h('div', { class: 'host' });
+      const root = host.attachShadow({ mode: 'open' });
+      const frag = window.DOMPurify.sanitize(content.pages[n - 1], {
+        RETURN_DOM_FRAGMENT: true, SANITIZE_DOM: false, ADD_ATTR: ['value'],
+        FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'textarea', 'video', 'audio', 'link'],
+      });
+      for (const el of frag.querySelectorAll('[data-res]')) {
+        const url = content.res[el.dataset.res];
+        if (url) el.setAttribute(el.localName === 'img' ? 'src' : 'href', url);
+      }
+      root.append(h('style', {}, BOOK_CSS), h('style', {}, bookCss), h('style', {}, overrideCss()), frag);
+      root.addEventListener('click', (e) => {
+        const a = e.target.closest?.('a');
+        const href = a && (a.getAttribute('href') || a.getAttribute('xlink:href'));
+        if (!href) return;
+        e.preventDefault();
+        if (href.startsWith('#')) {
+          let id = href.slice(1);
+          try { id = decodeURIComponent(id); } catch { /* keep raw */ }
+          const to = content.anchors[id] ?? content.anchors[/^c\d+-/.exec(id)?.[0]];
+          if (to) onJump(to, id);
+        } else if (/^(https?|mailto):/i.test(href)) window.open(href, '_blank', 'noopener,noreferrer');
+      });
+      stage.replaceChildren(host);
+      stage.scrollTo(0, 0);
+      if (anchor) root.getElementById(anchor)?.scrollIntoView();
+    },
+    close() {},
+  };
+}
+
+function readerShell(title, onBack, extra = []) {
+  const stage = h('div', { class: 'stage', tabindex: '-1' }, h('p', { class: 'center muted' }, 'Opening…'));
+  const bar = h('div', { class: 'bottombar' });
+  const state = { redraw() {} };
+  const size = (dir, label, text) => h('button', { class: 'plain', 'aria-label': label, title: label, onclick: safe(async () => {
+    const key = state.isPdf ? 'zoom' : 'font';
+    await saveSettings({ [key]: Math.min(300, Math.max(60, settings[key] + dir * 10)) });
+    await state.redraw();
+  }) }, text);
+  const tools = h('span', { class: 'row' }, extra);
+  $app.replaceChildren(h('header', { class: 'topbar' }, h('button', { class: 'plain', onclick: onBack, 'aria-label': 'Back' }, '←'),
+    h('span', { class: 'title' }, title), tools, size(-1, 'Smaller', 'A−'), size(1, 'Larger', 'A+')), stage, bar);
+  return { stage, bar, state };
+}
+
+/** Keyboard, swipe and resize handling shared by reading and studying. Returns an unbind function. */
+function bindReader(stage, { next, prev, key, redraw }) {
+  const ac = new AbortController(), o = { signal: ac.signal };
+  addEventListener('keydown', (e) => {
+    if (document.querySelector('dialog[open]') || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) || e.altKey) return;
+    if (key?.(e)) { e.preventDefault(); return; }
+    if (e.ctrlKey || e.metaKey) return;
+    if (e.key === ' ' && e.target.tagName === 'BUTTON') return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); next(); }
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prev(); }
+    if (e.key === ' ') { // scroll first, then turn the page
+      e.preventDefault();
+      if (stage.scrollTop + stage.clientHeight < stage.scrollHeight - 4) stage.scrollBy(0, stage.clientHeight * 0.85); else next();
+    }
+  }, o);
+  let sx = null, sy;
+  stage.addEventListener('touchstart', (e) => { sx = e.touches.length === 1 && stage.scrollWidth <= stage.clientWidth + 2 ? e.touches[0].clientX : null; sy = e.touches[0].clientY; }, { ...o, passive: true });
+  stage.addEventListener('touchend', (e) => {
+    if (sx == null || !getSelection().isCollapsed) return;
+    const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) (dx < 0 ? next : prev)();
+  }, o);
+  let timer, width = innerWidth;
+  addEventListener('resize', () => { if (innerWidth === width) return; width = innerWidth; clearTimeout(timer); timer = setTimeout(redraw, 200); }, o);
+  return () => { clearTimeout(timer); ac.abort(); };
+}
+
+const DWELL = 3000; // a page counts as read after this long, or as soon as you turn it
+
+async function readView(book, mine) {
+  const covered = coveredSet(book.id);
+  let n = Math.min(book.pos, book.total), dwell;
+  const back = () => { if (book.read.length) addDialog(book, () => go(`#/deck/${book.id}`), true); else go(`#/deck/${book.id}`); };
+  const { stage, bar, state } = readerShell(book.title, back);
+  const view = await openBook(book, stage, (p, id) => jump(p, id));
+  if (mine !== routeId) { view.close(); return; }
+  state.isPdf = book.type === 'pdf';
+
+  const addBtn = h('button', { class: 'primary', onclick: () => addDialog(book, () => { coveredSet(book.id).forEach((p) => covered.add(p)); jump(book.pos); }) });
+  const input = h('input', { class: 'pageno', type: 'number', min: 1, max: book.total, 'aria-label': 'Page number' });
+  input.addEventListener('change', () => { const v = Math.round(+input.value); if (v >= 1 && v <= book.total) jump(v); else input.value = n; });
+  const prevBtn = h('button', { onclick: () => prev() }, '‹ Prev'), nextBtn = h('button', { onclick: () => next() }, 'Next ›');
+  bar.append(prevBtn, input, h('span', { class: 'muted' }, `/ ${book.total}`), nextBtn, addBtn);
+  if (view.toc?.length) {
+    const sel = h('select', { 'aria-label': 'Contents' }, h('option', { value: '' }, 'Contents'),
+      view.toc.map((t) => h('option', { value: t.page }, `${'\u2003'.repeat(Math.min(t.depth, 4))}${t.label} — ${t.page}`)));
+    sel.addEventListener('change', () => { if (sel.value) jump(+sel.value); sel.value = ''; sel.blur(); });
+    document.querySelector('.topbar .title').after(sel);
+  }
+
+  const refresh = () => {
+    input.value = n;
+    prevBtn.disabled = n <= 1; nextBtn.disabled = n >= book.total;
+    addBtn.textContent = book.read.length ? `Add to revision (${book.read.length})` : 'Add to revision';
+  };
+  const markRead = () => {
+    if (covered.has(n) || book.read.includes(n)) return;
+    book.read.push(n);
+    db.put('books', book).catch(fail);
+    refresh();
+  };
+  const draw = safe(async (anchor) => {
+    clearTimeout(dwell);
+    refresh();
+    await view.show(n, anchor);
+    clearTimeout(dwell);
+    if (mine === routeId) dwell = setTimeout(markRead, DWELL);
+  });
+  const jump = (p, anchor) => { n = p; book.pos = n; db.put('books', book).catch(fail); draw(anchor); };
+  const next = () => { markRead(); if (n < book.total) jump(n + 1); };
+  const prev = () => { if (n > 1) jump(n - 1); };
+  state.redraw = () => draw();
+  const unbind = bindReader(stage, { next, prev, redraw: () => draw() });
+  cleanup = () => { clearTimeout(dwell); unbind(); view.close(); };
+  draw();
+}
+
+/** Confirm which pages were read and schedule them. */
+function addDialog(book, done, leaving = false) {
+  const guess = book.read.length ? S.toRuns(book.read) : [[book.pos, book.pos]];
+  const input = h('input', { value: guess.map(S.fmtRange).join(', '), autocomplete: 'off' });
+  const err = h('p', { class: 'error' });
+  const o = optsOf(book), first = S.parseSteps(o.steps)[0];
+  const submit = safe(async () => {
+    let ranges;
+    try { ranges = S.parseRanges(input.value, book.total); } catch (e) { err.textContent = e.message; return; }
+    const have = cardsOf(book.id);
+    const dup = ranges.find(([a, b]) => have.some((c) => c.from === a && c.to === b));
+    if (dup) { err.textContent = `Pages ${S.fmtRange(dup)} are already in revision`; return; }
+    const made = ranges.map(([from, to]) => S.newCard({ id: uid(), bookId: book.id, from, to }, o, today()));
+    const end = Math.max(...ranges.map((r) => r[1]));
+    const next = { ...book, read: [], pos: Math.min(book.total, Math.max(end + 1, book.pos)) };
+    await db.write(['books', 'cards'], (tx) => { tx.books.put(next); made.forEach((c) => tx.cards.put(c)); });
+    Object.assign(book, next);
+    cards.push(...made);
+    d.close();
+    toast(`Added. First revision ${whenText(today() + first).toLowerCase()}`);
+    done();
+  });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  const d = dialog('Add to revision',
+    h('label', { class: 'field' }, h('span', {}, 'Pages you read'), input),
+    h('p', { class: 'muted small', style: 'margin:-6px 0 6px' }, `Each range comes back as one set: 1-4 is one set, 1-2, 3-4 is two. Steps: ${o.steps}`), err,
+    h('div', { class: 'row' },
+      book.read.length ? h('button', { class: 'danger', onclick: safe(async () => { book.read = []; await db.put('books', book); d.close(); done(); }) }, "Don't add") : null,
+      h('button', { onclick: () => { d.close(); if (leaving) done(); } }, leaving ? 'Decide later' : 'Cancel'),
+      h('button', { class: 'primary', onclick: submit }, 'Add')));
+  input.focus();
+}
+
+// ---------- study ----------
+const RATINGS = [['again', 'Again'], ['hard', 'Hard'], ['good', 'Good'], ['easy', 'Easy']];
+
+async function studyView(only, mine) {
+  const home = only ? `#/deck/${only.id}` : '#/';
+  const pool = () => S.queue(only ? cardsOf(only.id) : cards, today());
+  let view = null, viewId = null, card = null, n = 0, unbind = null, busy = false, stage, bar, state;
+  cleanup = () => { unbind?.(); view?.close(); };
+
+  const undoLast = safe(async () => {
+    if (!undo || busy) return;
+    const u = undo; undo = null;
+    await db.write(['cards', 'log'], (tx) => { tx.cards.put(u.card); tx.log.delete(u.logId); });
+    cards = cards.map((c) => (c.id === u.card.id ? u.card : c));
+    toast('Review undone');
+    await start(u.card);
+  });
+
+  const start = async (force) => {
+    unbind?.(); unbind = null;
+    card = force || pool()[0];
+    if (!card) { view?.close(); view = null; return finished(home, only, undoLast); }
+    const book = bookOf(card.bookId);
+    ({ stage, bar, state } = readerShell(book.title, () => go(home)));
+    if (viewId !== book.id || !view) {
+      view?.close(); view = null;
+      viewId = book.id;
+      const v = await openBook(book, { // the stage is rebuilt for each card, so always use the current one
+        get clientWidth() { return stage.clientWidth; }, replaceChildren: (...k) => stage.replaceChildren(...k), scrollTo: (...a) => stage.scrollTo(...a),
+      }, (p, id) => { if (p >= card.from && p <= card.to) { n = p; draw(id); } else toast(`That link goes to page ${p}, outside this set`); });
+      if (mine !== routeId) { v.close(); return; }
+      view = v;
+    }
+    state.isPdf = book.type === 'pdf';
+    state.redraw = () => draw();
+    n = card.from;
+    unbind = bindReader(stage, { next, prev, redraw: () => draw(), key: (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { undoLast(); return true; }
+      if (!e.ctrlKey && !e.metaKey && n === card.to && /^[1-4]$/.test(e.key)) { rate(RATINGS[e.key - 1][0]); return true; }
+      return false;
+    } });
+    await draw();
+  };
+  const next = () => { if (n < card.to) { n++; draw(); } };
+  const prev = () => { if (n > card.from) { n--; draw(); } };
+
+  const draw = safe(async (anchor) => {
+    const { learn, due } = S.counts(only ? cardsOf(only.id) : cards, today());
+    const o = optsOf(bookOf(card.bookId));
+    bar.replaceChildren(
+      ...(undo ? [h('button', { class: 'plain', title: 'Undo last answer (Ctrl+Z)', 'aria-label': 'Undo last answer', onclick: undoLast }, '↶')] : []),
+      h('span', { class: 'small', title: 'Learning + due' }, h('span', { class: 'l' }, String(learn)), ' + ', h('span', { class: 'd' }, String(due))),
+      h('button', { onclick: prev, disabled: n <= card.from, 'aria-label': 'Previous page' }, '‹'),
+      h('span', { class: 'muted small' }, `Page ${n} (${n - card.from + 1} of ${card.to - card.from + 1})`),
+      ...(n < card.to ? [h('button', { class: 'primary', onclick: next }, 'Next Page ›')]
+        : [h('div', { class: 'answers' }, RATINGS.map(([r, label]) => h('div', { class: 'answer' }, h('span', {}, S.previewLabel(card, r, o, today())), h('button', { onclick: () => rate(r) }, label))))]));
+    await view.show(n, anchor);
+  });
+
+  const rate = safe(async (rating) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const before = card, after = S.review(card, rating, optsOf(bookOf(card.bookId)), today());
+      const entry = { id: uid(), cardId: card.id, bookId: card.bookId, day: today(), at: Date.now(), rating, pages: card.to - card.from + 1 };
+      await db.write(['cards', 'log'], (tx) => { tx.cards.put(after); tx.log.put(entry); });
+      undo = { card: before, logId: entry.id };
+      cards = cards.map((c) => (c.id === after.id ? after : c));
+      if (mine === routeId) await start();
+    } finally { busy = false; }
+  });
+  await start();
+}
+
+function finished(home, only, undoLast) {
+  page('', h('div', { class: 'wrap center' }, h('h1', {}, 'Congratulations!'),
+    h('p', {}, only ? 'You have finished this deck for now.' : 'You have finished all revision for today.'),
+    undo ? h('button', { onclick: undoLast }, 'Undo last answer') : null, ' ',
+    h('button', { class: 'primary', onclick: () => go(home) }, only ? 'Back to deck' : 'Decks')));
+}
+
+// ---------- browse / stats ----------
+function browseView() {
+  const search = h('input', { type: 'search', placeholder: 'Search by deck name', style: 'width:100%;margin-bottom:12px', 'aria-label': 'Search' });
+  const body = h('tbody');
+  const fill = () => {
+    const q = search.value.trim().toLowerCase();
+    const list = cards.filter((c) => bookOf(c.bookId)?.title.toLowerCase().includes(q))
+      .sort((a, b) => (a.done || a.suspended) - (b.done || b.suspended) || a.due - b.due || a.from - b.from);
+    body.replaceChildren(...(list.length ? list.map(cardRow(true)) : [h('tr', {}, h('td', { colspan: 6, class: 'muted' }, cards.length ? 'No match' : 'No pages in revision yet. Read a few pages first.'))]));
+  };
+  search.addEventListener('input', fill);
+  fill();
+  page('Browse', h('div', { class: 'wrap wide' }, search, h('div', { class: 'box scroll' }, h('table', { class: 'browse' },
+    h('thead', {}, h('tr', {}, ['Deck', 'Pages', 'Next revision', 'Step', 'Reviews', ''].map((x) => h('th', {}, x)))), body))));
+}
+
+async function statsView() {
+  const log = await db.all('log'), t = today();
+  const days = new Set(log.map((l) => l.day));
+  let streak = 0;
+  for (let d = days.has(t) ? t : t - 1; days.has(d); d--) streak++;
+  const now = log.filter((l) => l.day === t);
+  const tile = (v, label) => h('div', { class: 'box' }, h('b', {}, String(v)), label);
+  const active = cards.filter((c) => !c.done && !c.suspended);
+  const upcoming = Map.groupBy ? Map.groupBy(active, (c) => Math.max(c.due, t)) : active.reduce((m, c) => { const k = Math.max(c.due, t); m.set(k, [...(m.get(k) || []), c]); return m; }, new Map());
+  const pagesIn = books.reduce((s, b) => s + b.total - unread(b), 0);
+  page('Stats', h('div', { class: 'wrap' },
+    h('div', { class: 'tiles' }, tile(now.length, 'sets revised today'), tile(now.reduce((s, l) => s + l.pages, 0), 'pages revised today'),
+      tile(streak, 'day streak'), tile(pagesIn, 'pages in revision')),
+    h('div', { class: 'box scroll' }, h('h2', {}, 'Coming up'),
+      upcoming.size ? h('table', { class: 'browse' }, h('tbody', {}, [...upcoming].sort((a, b) => a[0] - b[0]).slice(0, 30).map(([day, cs]) =>
+        h('tr', {}, h('td', { style: 'white-space:nowrap;vertical-align:top' }, whenText(day)),
+          h('td', {}, cs.map((c) => h('div', {}, `${bookOf(c.bookId)?.title ?? ''}: ${S.fmtRange([c.from, c.to])}`)))))))
+        : h('p', { class: 'muted' }, 'Nothing scheduled yet.'))));
+}
+
+// ---------- settings ----------
+function settingsView() {
+  const ed = scheduleEditor(settings);
+  const move = h('input', { type: 'checkbox' });
+  const field = (label, el, hint) => h('label', { class: 'field' }, h('span', {}, label), el, hint ? h('span', { class: 'muted small', style: 'font-weight:400' }, hint) : null);
+  const theme = h('select', { onchange: safe(() => saveSettings({ theme: theme.value })) }, ['auto', 'light', 'dark'].map((x) => h('option', { value: x }, x[0].toUpperCase() + x.slice(1))));
+  theme.value = settings.theme;
+  const number = (key, min, max) => {
+    const el = h('input', { type: 'number', min, max, value: settings[key] });
+    el.addEventListener('change', safe(async () => {
+      const v = Math.round(+el.value);
+      if (el.value === '' || !(v >= min && v <= max)) { el.value = settings[key]; toast(`Enter a number from ${min} to ${max}`); return; }
+      await saveSettings({ [key]: v }); toast('Saved');
+    }));
+    return el;
+  };
+  const invert = h('input', { type: 'checkbox', onchange: safe(() => saveSettings({ invertPdf: invert.checked })) });
+  invert.checked = settings.invertPdf;
+  const time = h('input', { type: 'time', value: '20:00' });
+
+  page('Settings', h('div', { class: 'wrap' },
+    h('section', { class: 'box' }, h('h2', {}, 'Spaced repetition'), ed.el,
+      h('label', { class: 'check' }, move, h('span', {}, 'Also move pages already waiting to these steps')),
+      h('button', { class: 'primary', onclick: safe(async () => {
+        const v = ed.value();
+        await db.write(['kv', 'cards'], (tx) => {
+          tx.kv.put({ ...settings, ...v });
+          if (move.checked) cards.filter((c) => !bookOf(c.bookId)?.opts).forEach((c) => tx.cards.put(S.reschedule(c, v)));
+        });
+        await load(); toast('Saved');
+      }) }, 'Save steps'),
+      h('p', { class: 'muted small' }, 'A deck can have its own steps: use the ⚙ next to it.')),
+    h('section', { class: 'box' }, h('h2', {}, 'Reading'),
+      field('Theme', theme),
+      h('label', { class: 'check' }, invert, h('span', {}, 'Darken PDF pages in dark theme')),
+      field('Letters per page', number('pageChars', 400, 10000), 'For EPUB, Word, HTML and TXT. Applies to files you add from now on.'),
+      field('New day starts at (hour, 0-12)', number('rollover', 0, 12), 'With 4, reading at 1 am still counts as the previous day.')),
+    h('section', { class: 'box' }, h('h2', {}, 'Daily reminder'),
+      h('p', { class: 'muted small' }, 'Downloads a calendar file. Open it once, and your phone or computer calendar reminds you every day.'),
+      h('div', { class: 'row' }, time, h('button', { onclick: () => reminder(time.value || '20:00') }, 'Get reminder'))),
+    h('section', { class: 'box' }, h('h2', {}, 'Backup'),
+      h('p', { class: 'muted small' }, 'Books and progress are stored only in this browser. Clearing site data deletes them, so save a backup now and then. Use the same file to move to another device.'),
+      h('div', { class: 'row' }, h('button', { onclick: safe(backup) }, 'Save backup'), h('button', { onclick: pickBackup }, 'Restore backup')))));
+}
+
+function reminder(hhmm) {
+  const p = (n) => String(n).padStart(2, '0'), d = new Date();
+  const start = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${hhmm.replace(':', '')}00`;
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//page-repeat//EN', 'BEGIN:VEVENT', `UID:${uid()}@page-repeat`,
+    `DTSTAMP:${d.toISOString().replace(/[-:]|\.\d+/g, '')}`, `DTSTART:${start}`, 'DURATION:PT15M', 'RRULE:FREQ=DAILY', 'SUMMARY:Page Repeat: revise today\'s pages',
+    `URL:${location.origin}${location.pathname}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Revise today\'s pages', 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  download(new Blob([ics], { type: 'text/calendar' }), 'page-repeat-reminder.ics');
+}
+
+async function backup() {
+  toast('Preparing backup…', 600000);
+  const zip = new (await loadZip())();
+  zip.file('data.json', JSON.stringify({ app: 'page-repeat', version: 1, books, cards, log: await db.all('log'), settings }));
+  for (const b of books) {
+    const { pdf, ...rest } = await db.get('contents', b.id);
+    zip.file(`contents/${b.id}.json`, JSON.stringify(rest));
+    if (pdf) zip.file(`contents/${b.id}.pdf`, await pdf.arrayBuffer());
+  }
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+  download(blob, `page-repeat-${dateText(today(), { year: 'numeric', month: 'short', day: 'numeric' }).replace(/[^\p{L}\p{N}]+/gu, '-')}.zip`);
+  toast('Backup saved to your downloads');
+}
+
+function pickBackup() {
+  const input = h('input', { type: 'file', accept: '.zip', hidden: true });
+  input.addEventListener('change', () => { restore(input.files[0]); input.remove(); });
+  document.body.append(input);
+  input.click();
+}
+const restore = safe(async (file) => {
+  if (!file) return;
+  const bad = () => { throw new Error('This is not a Page Repeat backup'); };
+  const zip = await (await loadZip()).loadAsync(file).catch(bad);
+  let data;
+  try { data = JSON.parse(await zip.file('data.json').async('string')); } catch { bad(); }
+  if (data?.app !== 'page-repeat' || data.version !== 1 || ![data.books, data.cards, data.log].every(Array.isArray)) bad();
+  if (books.length && !await confirmBox('Restore backup?', `This replaces the ${plural(books.length, 'deck')} in this browser with the ${data.books.length} in the backup.`, 'Replace')) return;
+  toast('Restoring…', 600000);
+  const contents = [];
+  for (const b of data.books) { // read everything before touching what is already stored
+    const json = zip.file(`contents/${b.id}.json`), pdf = zip.file(`contents/${b.id}.pdf`);
+    if (!json) throw new Error('This backup is incomplete, so nothing was changed');
+    contents.push({ ...JSON.parse(await json.async('string')), id: b.id, ...(pdf && { pdf: new Blob([await pdf.async('arraybuffer')], { type: 'application/pdf' }) }) });
+  }
+  await db.write(db.STORE_NAMES, (tx) => {
+    for (const s of db.STORE_NAMES) tx[s].clear();
+    data.books.forEach((x) => tx.books.put(x)); contents.forEach((x) => tx.contents.put(x));
+    data.cards.forEach((x) => tx.cards.put(x)); data.log.forEach((x) => tx.log.put(x));
+    tx.kv.put({ ...DEFAULTS, ...data.settings, key: 'settings' });
+  });
+  undo = null;
+  toast('Backup restored');
+  go('#/');
+});
+
+// ---------- start ----------
+// Refresh lists when the app is reopened, so a new day's pages appear.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !inReader() && !document.querySelector('dialog[open]') && !location.hash.startsWith('#/settings')) route();
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+route();

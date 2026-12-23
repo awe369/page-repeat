@@ -1,0 +1,4 @@
+- pdfjs-dist 6.5.438 — Apache-2.0
+- jszip 3.10.2 — (MIT OR GPL-3.0-or-later)
+- mammoth 1.13.1 — BSD-2-Clause
+- dompurify 3.5.2 — (MPL-2.0 OR Apache-2.0)
