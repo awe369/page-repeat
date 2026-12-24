@@ -1,13 +1,11 @@
 // Writes highlights into a copy of the original Word file: colour on the words, notes as Word comments.
 // Nothing else in the file is touched, so its fonts, tables, headers and pictures stay as they were.
-import { colorOf, locate } from './marks.js';
-import { cleanPage } from './pages.js';
+import { colorOf } from './marks.js';
+import { findMarks } from './place.js';
 
 const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const TYPES = 'http://schemas.openxmlformats.org/package/2006/content-types';
-const GAP = /[\s\u00ad]/; // pages and Word files differ in spacing, so words are matched without it
-const CONTEXT = 60;
 
 const parse = (s) => {
   const doc = new DOMParser().parseFromString(s, 'application/xml');
@@ -16,31 +14,6 @@ const parse = (s) => {
 };
 const write = (doc) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${new XMLSerializer().serializeToString(doc).replace(/^<\?xml[^>]*\?>\s*/, '')}`;
 const kid = (el, name) => [...el.children].find((c) => c.localName === name);
-
-/** Text without gaps, and where each character was. */
-function squeeze(s) {
-  const at = [];
-  let out = '';
-  for (let i = 0; i < s.length; i++) if (!GAP.test(s[i])) { out += s[i]; at.push(i); }
-  return { out, at };
-}
-/** The whole book as one string without gaps; also used to tell whether two files hold the same text. */
-export const bookText = (pages) => pages.map((p) => squeeze(new DOMParser().parseFromString(p, 'text/html').body.textContent).out).join('');
-
-/** The occurrence of page text [start, end) in the Word text whose surroundings match best. */
-export function match(book, word, start, end) {
-  const needle = book.slice(start, end);
-  if (!needle) return -1;
-  let best = -1, score = -Infinity;
-  for (let i = word.indexOf(needle); i >= 0; i = word.indexOf(needle, i + 1)) {
-    let same = 0;
-    for (let k = 1; k <= CONTEXT && start - k >= 0 && book[start - k] === word[i - k]; k++) same++;
-    for (let k = 0; k < CONTEXT && end + k < book.length && book[end + k] === word[i + needle.length + k]; k++) same++;
-    const s = same - Math.abs(i / word.length - start / book.length);
-    if (s > score) { best = i; score = s; }
-  }
-  return best;
-}
 
 /** Reads the text of a Word file in the order the importer shows it. */
 class Reader {
@@ -182,30 +155,7 @@ export async function highlightedDocx({ file, content, marks, JSZip }) {
     reader.text += '↑';
   }
 
-  // Where each highlight is in the Word file
-  const word = squeeze(reader.text), byPage = new Map();
-  for (const m of marks) byPage.set(m.page, [...(byPage.get(m.page) || []), m]);
-  const found = [];
-  let book = '';
-  const wanted = [];
-  content.pages.forEach((html, i) => {
-    const mine = byPage.get(i + 1);
-    if (!mine) { book += bookText([html]); return; }
-    const full = cleanPage(html).textContent;
-    for (const m of mine) {
-      const at = locate(full, m);
-      if (!at) continue;
-      const start = book.length + squeeze(full.slice(0, at.start)).out.length;
-      wanted.push({ m, start, end: start + squeeze(full.slice(at.start, at.end)).out.length });
-    }
-    book += squeeze(full).out;
-  });
-  for (const { m, start, end } of wanted) {
-    const i = match(book, word.out, start, end);
-    if (i >= 0) found.push({ m, start: word.at[i], end: word.at[i + end - start - 1] + 1 });
-  }
-  found.sort((a, b) => (b.end - b.start) - (a.end - a.start)); // a small highlight inside a large one stays visible
-
+  const found = findMarks(content, marks, reader.text);
   const w = new Writer(W);
   for (const run of reader.runs) w.paint(run, found);
 

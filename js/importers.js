@@ -67,7 +67,7 @@ const dataUrl = (blob) => new Promise((res, rej) => {
   r.readAsDataURL(blob);
 });
 
-function decode(buf) {
+export function decode(buf) {
   const head = new TextDecoder('latin1').decode(buf.slice(0, 2048));
   const bytes = new Uint8Array(buf);
   let enc = /charset\s*=\s*["']?([\w-]+)/i.exec(head)?.[1] || 'utf-8';
@@ -238,7 +238,11 @@ export async function importFile(file, limit) {
     case 'pdf': return pdf(file, title);
     case 'epub': return epub(file, limit, title);
     case 'docx': return docx(file, limit, title);
-    case 'html': case 'htm': case 'xhtml': return fromHtml(decode(await file.arrayBuffer()), limit, 'html', title);
+    case 'html': case 'htm': case 'xhtml': {
+      const book = fromHtml(decode(await file.arrayBuffer()), limit, 'html', title);
+      book.content.html = await dataUrl(file); // the file itself, so highlights can be written into it later
+      return book;
+    }
     case 'txt': {
       const doc = document.implementation.createHTMLDocument('');
       for (const line of decode(await file.arrayBuffer()).split(/\r?\n/)) {

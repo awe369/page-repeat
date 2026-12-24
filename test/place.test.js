@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { match } from '../js/bookdocx.js';
+import { match } from '../js/place.js';
 
 test('repeated words are told apart by what surrounds them', () => {
   const book = 'onefoxtwo.redfoxblue.onefoxthree';

@@ -1,6 +1,7 @@
 // Rebuilds a whole EPUB, Word, HTML or text file as an EPUB with the highlights and notes inside it.
 import { COLORS, locate, textNodes } from './marks.js';
 import { cleanPage } from './pages.js';
+import { wrapText } from './place.js';
 import { dataImage, esc, packEpub } from './epubfile.js';
 import { coverImage } from './card.js';
 
@@ -17,31 +18,14 @@ ${Object.entries(COLORS).map(([k, v]) => `.pr-${k} { background-color: ${v}; col
 
 /** Wrap highlighted text in spans, and put a numbered link after each one that has a note. */
 function mark(page, marks, addNote) {
-  const nodes = textNodes(page), full = page.textContent;
-  const found = marks.map((m) => ({ m, at: locate(full, m) })).filter((x) => x.at);
-  // Wider ones first, so a small highlight inside a large one stays visible
-  found.sort((a, b) => (b.at.end - b.at.start) - (a.at.end - a.at.start));
-  for (const { node, at } of nodes) {
-    const stop = at + node.length, here = found.filter((x) => x.at.start < stop && x.at.end > at);
-    if (!here.length || node.parentElement.closest('svg')) continue;
-    const cuts = [...new Set([at, stop, ...here.flatMap((x) => [x.at.start, x.at.end])])].filter((c) => c >= at && c <= stop).sort((a, b) => a - b);
-    const out = document.createDocumentFragment();
-    for (let i = 0; i < cuts.length - 1; i++) {
-      const [from, to] = [cuts[i], cuts[i + 1]], part = node.data.slice(from - at, to - at);
-      const on = here.filter((x) => x.at.start <= from && x.at.end >= to);
-      if (!on.length || !part.trim()) out.append(part);
-      else {
-        const span = document.createElement('span');
-        span.className = ['pr-hl', ...on.map(({ m }) => (m.style === 'line' ? `pr-line-${colorName(m)}` : ''))].filter(Boolean).join(' ');
-        const fill = on.filter(({ m }) => m.style !== 'line').pop();
-        if (fill) span.className += ` pr-${colorName(fill.m)}`;
-        span.append(part);
-        out.append(span);
-      }
-      for (const { m } of here.filter((x) => x.at.end === to && x.m.note)) out.append(addNote(m));
-    }
-    node.replaceWith(out);
-  }
+  const full = page.textContent;
+  const found = marks.map((m) => { const at = locate(full, m); return at && { m, start: at.start, end: at.end }; }).filter(Boolean)
+    .sort((a, b) => (b.end - b.start) - (a.end - a.start)); // a small highlight inside a large one stays visible
+  wrapText(textNodes(page).filter(({ node }) => !node.parentElement.closest('svg')), found, (on) => {
+    const span = document.createElement('span'), fill = on.filter((m) => m.style !== 'line').pop();
+    span.className = ['pr-hl', ...on.filter((m) => m.style === 'line').map((m) => `pr-line-${colorName(m)}`), fill && `pr-${colorName(fill)}`].filter(Boolean).join(' ');
+    return span;
+  }, addNote);
   return found.length;
 }
 
