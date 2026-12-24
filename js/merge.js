@@ -2,8 +2,8 @@
 // Every record carries `mod` (when it was last changed); the newer one wins.
 // Deleted records leave a tombstone {key: 'cards/<id>', mod} so they stay deleted.
 
-export const SYNCED = ['decks', 'books', 'cards', 'log', 'marks'];
-export const SHARED_SETTINGS = ['steps', 'after', 'growth', 'rollover', 'pageChars']; // theme and font size stay per device
+export const SYNCED = ['decks', 'books', 'cards', 'log', 'marks', 'flash'];
+export const SHARED_SETTINGS = ['steps', 'after', 'growth', 'rollover', 'pageChars', 'flash', 'newCards']; // theme and font size stay per device
 
 export function canonical(v) {
   if (Array.isArray(v)) return `[${v.map(canonical).join()}]`;
@@ -40,15 +40,16 @@ export function merge(a, b) {
     for (const id of new Set([...left.keys(), ...right.keys()])) {
       const rec = mergeRecord(store, left.get(id), right.get(id));
       const dead = tomb.get(`${store}/${id}`);
-      if (dead && dead.mod >= (rec.mod || 0)) continue;
-      tomb.delete(`${store}/${id}`);
-      out[store].push(rec);
+      if (!dead || dead.mod < (rec.mod || 0)) out[store].push(rec);
     }
     out[store].sort((x, y) => (x.id < y.id ? -1 : 1));
   }
   const books = new Set(out.books.map((x) => x.id));
   out.cards = out.cards.filter((c) => books.has(c.bookId)); // added on one device, book deleted on another
   out.marks = out.marks.filter((m) => books.has(m.bookId));
+  const marks = new Set(out.marks.map((x) => x.id));
+  out.flash = out.flash.filter((c) => marks.has(c.id));
+  for (const store of SYNCED) for (const { id } of out[store]) tomb.delete(`${store}/${id}`); // changed after it was deleted, so it lives on
   out.tomb = [...tomb.values()].sort((x, y) => (x.key < y.key ? -1 : 1));
   out.settings = newer(a.settings || {}, b.settings || {});
   return out;

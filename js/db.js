@@ -7,8 +7,9 @@ const STORES = {
   contents: { keyPath: 'id' }, // {pages, css, toc, anchors, res, docx?, html? or txt?: the original file as a data URL} or {pdf: Blob, toc}; never changes once added
   cards: { keyPath: 'id' },
   log: { keyPath: 'id' },
-  marks: { keyPath: 'id' },    // highlights: page, start/end/text or box/img, color, style, note
-  kv: { keyPath: 'key' },      // 'settings', and 'sync' (this device only)
+  marks: { keyPath: 'id' },    // highlights: page, start/end/text or box/img, color, style, note; for flashcards: pre, post, blanks, look, skip
+  flash: { keyPath: 'id' },    // schedule of a highlight's flashcard, from its first answer on; same id as the highlight
+  kv: { keyPath: 'key' },      // 'settings', and for this device only 'sync' and 'contexts'
   tomb: { keyPath: 'key' },    // deleted records, so sync can delete them elsewhere
 };
 /** blocked: another tab holds the old version. changed: something that sync carries was written. */
@@ -17,7 +18,7 @@ export const events = { blocked() {}, changed() {} };
 let opening;
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const r = indexedDB.open('page-repeat', 4); // 1: first release, 2: decks, 3: sync, 4: highlights
+    const r = indexedDB.open('page-repeat', 5); // 1: first release, 2: decks, 3: sync, 4: highlights, 5: flashcards
     r.onupgradeneeded = () => {
       for (const [n, o] of Object.entries(STORES)) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, o);
     };

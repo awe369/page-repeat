@@ -85,15 +85,6 @@ export function readable(text, { start, end }, isPdf) {
   return out.replace(/ +/g, ' ').replace(/ ?\n ?/g, '\n').trim();
 }
 
-/** A sentence's worth of text either side, for flashcards. */
-export function context(full, { start, end }) {
-  const pre = flat(full.slice(Math.max(0, start - 140), start)).replace(/ +/g, ' ');
-  const post = flat(full.slice(end, end + 140)).replace(/ +/g, ' ');
-  const from = Math.max(...['. ', '। ', '? ', '! '].map((x) => pre.lastIndexOf(x)));
-  const to = Math.min(...['. ', '।', '? ', '! '].map((x) => { const i = post.indexOf(x); return i < 0 ? 999 : i + 1; }));
-  return { pre: (from >= 0 ? pre.slice(from + 2) : pre).trimStart(), post: post.slice(0, to).trimEnd() };
-}
-
 /** One rectangle per line of text, relative to `wrap`. */
 export function lineRects(text, { start, end }, box) {
   const out = [];

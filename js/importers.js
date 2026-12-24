@@ -24,6 +24,7 @@ export async function openPdf(blob) {
   }
   return pdfjs.getDocument({
     data: await blob.arrayBuffer(),
+    fontExtraProperties: true, // font names, to recognise old Hindi fonts
     cMapUrl: `${VENDOR}pdfjs/cmaps/`, cMapPacked: true,
     standardFontDataUrl: `${VENDOR}pdfjs/standard_fonts/`,
     wasmUrl: `${VENDOR}pdfjs/wasm/`,

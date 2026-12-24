@@ -4,6 +4,9 @@ import { importFile, openPdf, getPdfjs, loadZip, ACCEPT } from './importers.js';
 import { SHARED_SETTINGS, SYNCED } from './merge.js';
 import * as remote from './sync.js';
 import * as hl from './highlights.js';
+import * as F from './flashcards.js';
+import { cardFace, closePdfs, pdfOf } from './flashview.js';
+import { around, contextsOf, htmlPieces, pdfContext } from './context.js';
 import { cleanPage } from './pages.js';
 
 import { h, uid, plural, toast, fail, safe, dialog, confirmBox, download, iconButton } from './ui.js';
@@ -12,17 +15,21 @@ const $app = document.getElementById('app');
 
 // ---------- state ----------
 const DEFAULTS = { key: 'settings', ...S.DEFAULT_OPTS, rollover: 4, theme: 'auto', font: 100, zoom: 100, pageChars: 1500, invertPdf: true,
-  readFont: 'book', spacing: 0, markColor: 'yellow', markStyle: 'fill', hideMarks: false };
+  readFont: 'book', spacing: 0, markColor: 'yellow', markStyle: 'fill', hideMarks: false, flash: true, newCards: 20 };
 let decks = [], books = [], cards = [], marks = [], settings = { ...DEFAULTS };
-let undo = null;
+let flash = new Map(); // highlight id -> schedule of its flashcard, from the first answer on
+let contexts = {};     // highlight id -> { pre, post, scan? } for highlights made before v 2
+let undo = null;       // the last answer: { kind: 'cards' or 'flash', id, before, logId }
 
 async function load() {
-  const [k, b, c, m, s] = await Promise.all([db.all('decks'), db.all('books'), db.all('cards'), db.all('marks'), db.get('kv', 'settings')]);
+  const [k, b, c, m, f, s, x] = await Promise.all([...['decks', 'books', 'cards', 'marks', 'flash'].map(db.all), db.get('kv', 'settings'), db.get('kv', 'contexts')]);
   const by = (key) => (x, y) => x[key].localeCompare(y[key], undefined, { numeric: true });
   decks = k.sort(by('name'));
   books = b.sort(by('title'));
   cards = c;
   marks = m;
+  flash = new Map(f.map((r) => [r.id, r]));
+  contexts = x?.of || {};
   settings = { ...DEFAULTS, ...s };
   applyTheme();
 }
@@ -52,8 +59,54 @@ hl.init({
   marks: () => marks, books: () => books, decks: () => decks, bookOf: (id) => bookOf(id), deckOf: (b) => deckOf(b),
   settings: () => settings, saveSettings, isDark: () => isDark(), go: (x) => go(x),
   async save(m) { await db.put('marks', m); if (!marks.includes(m)) marks = [...marks.filter((x) => x.id !== m.id), m]; },
-  async remove(m) { await db.write(['marks'], (tx) => tx.marks.delete(m.id)); marks = marks.filter((x) => x.id !== m.id); },
+  async remove(m) {
+    const card = flash.get(m.id);
+    await db.write(['marks', 'flash'], (tx) => { tx.marks.delete(m.id); if (card) tx.flash.delete(m.id); });
+    marks = marks.filter((x) => x.id !== m.id); flash.delete(m.id);
+    return async () => {
+      await db.write(['marks', 'flash'], (tx) => { tx.marks.put(m); if (card) tx.flash.put(card); });
+      marks = [...marks.filter((x) => x.id !== m.id), m];
+      if (card) flash.set(m.id, card);
+    };
+  },
+  flashOn: (b) => !!b && flashOn(b), full: (m) => full(m),
+  next(m) {
+    const b = bookOf(m.bookId);
+    if (!b || !flashOn(b) || !(m.quote || m.img)) return '';
+    if (m.skip) return 'off';
+    if (!F.isCard(m)) return 'needs a note';
+    const c = flash.get(m.id) || firstCard(m);
+    const when = whenText(c.due);
+    return c.done ? 'finished' : !c.reps && c.due <= today() ? 'new' : c.due - today() < 2 ? when.toLowerCase() : when;
+  },
 });
+
+// ---------- flashcards from highlights ----------
+const flashOn = (b) => b.flash ?? deckOf(b)?.flash ?? settings.flash;
+/** Before its first answer, a highlight waits like a page that was read on the day it was made. */
+const firstCard = (m) => {
+  const { from, to, ...card } = S.newCard(m, optsOf(bookOf(m.bookId)), S.dayNumber(new Date(m.created), settings.rollover)); // no page range
+  return card;
+};
+/** Today's flashcards of these files, see plan(). */
+function flashIn(list) {
+  const ids = new Set(list.filter(flashOn).map((b) => b.id)), t = today();
+  const room = settings.newCards + (settings.moreNew?.day === t ? settings.moreNew.n : 0) - [...flash.values()].filter((c) => c.first === t).length;
+  return F.plan(marks.filter((m) => ids.has(m.bookId) && F.isCard(m)), flash, { today: t, room, card: firstCard });
+}
+const flashCount = (list) => { const { fresh, learn, due } = flashIn(list); return fresh.length + learn.length + due.length; };
+const full = (m) => ({ ...m, ...contexts[m.id] });
+/** Works out the words around an older highlight, and others with it. Kept on this device only, so it never competes with an edit made elsewhere. */
+async function improve(mark, book) {
+  if (mark.v || !mark.quote || contexts[mark.id]) return;
+  const old = marks.filter((m) => m.bookId === book.id && m.quote && !m.v && !contexts[m.id] && (book.type !== 'pdf' || m.page === mark.page)); // a PDF page takes a moment
+  const content = await db.get('contents', book.id);
+  if (!content) return;
+  const found = await contextsOf(old, content, content.pdf && await pdfOf(book.id));
+  const alive = new Set(marks.map((m) => m.id));
+  contexts = { ...Object.fromEntries(Object.entries(contexts).filter(([id]) => alive.has(id))), ...found };
+  await db.putLocal('kv', { key: 'contexts', of: contexts });
+}
 
 function coveredSet(bookId) {
   const s = new Set();
@@ -73,7 +126,7 @@ const route = safe(async () => {
   await load();
   if (mine !== routeId) return;
   syncSoon();
-  navigator.setAppBadge?.(S.queue(cards, today()).length).catch(() => {});
+  navigator.setAppBadge?.(S.queue(cards, today()).length + flashCount(books)).catch(() => {});
   const [name = '', arg, at, markId] = location.hash.replace(/^#\/?/, '').split('/');
   const book = bookOf(arg);
   const deck = deckById(arg);
@@ -84,6 +137,7 @@ const route = safe(async () => {
     const inScope = deck ? new Set(booksIn(deck).map((b) => b.id)) : book ? new Set([book.id]) : null;
     return studyView(inScope, deck ? `#/deck/${deck.id}` : book ? `#/file/${book.id}` : '#/', mine);
   }
+  if (name === 'cards' && (book || deck || arg === 'all')) return cardsView(arg, mine);
   if (name === 'highlights') return highlightsView(arg);
   if (name === 'browse') return browseView();
   if (name === 'stats') return statsView();
@@ -106,12 +160,15 @@ const num = (n, cls) => h('td', { class: `num ${n ? cls : 'zero'}` }, String(n))
 const cardsIn = (list) => { const ids = new Set(list.map((b) => b.id)); return cards.filter((c) => ids.has(c.bookId)); };
 const openDecks = new Set(JSON.parse(localStorage.getItem('openDecks') || '[]'));
 const gear = (name, onclick) => h('td', { class: 'gear' }, h('button', { class: 'plain', title: 'Options', 'aria-label': `Options for ${name}`, onclick }, '⚙'));
+/** The files that a deck id, a file id or 'all' stands for, and the page to return to. */
+const scopeOf = (id) => (deckById(id) ? { list: booksIn(deckById(id)), home: `#/deck/${id}` } : bookOf(id) ? { list: [bookOf(id)], home: `#/file/${id}` } : { list: books, home: '#/' });
+const cardsLink = (id, list) => { const n = flashCount(list); return n ? h('button', { class: 'link cardslink', onclick: () => go(`#/cards/${id}`) }, plural(n, 'flashcard')) : null; };
 const countCells = (list) => {
   const { learn, due } = S.counts(cardsIn(list), today());
   return [num(list.reduce((s, b) => s + unread(b), 0), 'n'), num(learn, 'l'), num(due, 'd')];
 };
 const fileRow = (b, inDeck = false) => h('tr', {},
-  h('td', { class: inDeck ? 'indent' : '' }, h('button', { class: 'link', onclick: () => go(`#/file/${b.id}`) }, b.title)),
+  h('td', { class: inDeck ? 'indent' : '' }, h('button', { class: 'link', onclick: () => go(`#/file/${b.id}`) }, b.title), cardsLink(b.id, [b])),
   ...countCells([b]), gear(b.title, () => fileOptions(b)));
 const table = (first, rows) => h('div', { class: 'box' }, h('table', { class: 'decks' },
   h('thead', {}, h('tr', {}, h('th', {}, first), h('th', { class: 'num', title: 'Pages you have not added to revision yet' }, 'New'),
@@ -119,7 +176,7 @@ const table = (first, rows) => h('div', { class: 'box' }, h('table', { class: 'd
   h('tbody', {}, rows)));
 
 function deckList() {
-  const totalDue = S.queue(cards, today()).length;
+  const totalDue = S.queue(cards, today()).length, totalCards = flashCount(books);
   const any = books.length || decks.length;
   const rows = decks.flatMap((d) => {
     const files = booksIn(d), open = openDecks.has(d.id);
@@ -132,17 +189,18 @@ function deckList() {
     return [h('tr', { class: 'deck' },
       h('td', {}, h('div', { class: 'deckname' },
         h('button', { class: 'plain toggle', 'data-toggle': d.id, 'aria-expanded': String(open), 'aria-label': `Files in ${d.name}`, disabled: !files.length, onclick: toggle }, open ? '−' : '+'),
-        h('button', { class: 'link', onclick: () => go(`#/deck/${d.id}`) }, d.name))),
+        h('div', {}, h('button', { class: 'link', onclick: () => go(`#/deck/${d.id}`) }, d.name), cardsLink(d.id, files)))),
       ...countCells(files), gear(d.name, () => deckOptions(d))),
     ...(open ? files.map((b) => fileRow(b, true)) : [])];
   });
   const loose = books.filter((b) => !deckOf(b));
   page('Decks', h('div', { class: 'wrap' },
+    totalCards ? h('button', { class: 'hero slim', onclick: () => go('#/cards/all') }, h('span', {}, h('b', {}, plural(totalCards, 'flashcard')), ' from your highlights'), h('b', {}, 'Start ›')) : null,
     any ? table('Deck', [...rows, ...loose.map((b) => fileRow(b))])
       : h('div', { class: 'box center' }, h('h1', {}, 'Add your first book'),
         h('p', { class: 'muted' }, 'PDF, EPUB, Word (.docx), HTML or TXT. Read a few pages, and they come back to you on your schedule.'),
         h('p', { class: 'muted' }, 'Create a deck to keep many files together, such as one deck per subject.')),
-    h('p', { class: 'center muted' }, totalDue ? `${plural(totalDue, 'page set')} to revise today` : books.length ? 'Nothing left to revise today' : '')),
+    h('p', { class: 'center muted' }, totalDue ? `${plural(totalDue, 'page set')} to revise today` : books.length && !totalCards ? 'Nothing left to revise today' : '')),
   h('button', { onclick: createDeck }, 'Create Deck'),
   h('button', { class: any ? '' : 'primary', onclick: () => pickFiles() }, 'Add File'),
   totalDue ? h('button', { class: 'primary', onclick: () => go('#/study/all') }, 'Study All Due') : null);
@@ -171,12 +229,14 @@ function createDeck() {
 }
 
 function deckView(deck) {
-  const files = booksIn(deck), { learn, due } = S.counts(cardsIn(files), today());
+  const files = booksIn(deck), { learn, due } = S.counts(cardsIn(files), today()), quiz = flashCount(files);
   const others = books.filter((b) => b.deckId !== deck.id);
   page('', h('div', { class: 'wrap' },
     h('h1', {}, deck.name),
     h('p', { class: 'center muted small' }, `${plural(files.length, 'file')} · steps ${(deck.opts || settings).steps}`),
-    learn + due ? h('div', { class: 'row mid', style: 'margin:18px 0' }, h('button', { class: 'primary', onclick: () => go(`#/study/${deck.id}`) }, `Study Now (${learn + due})`)) : null,
+    learn + due + quiz ? h('div', { class: 'row mid', style: 'margin:18px 0' },
+      learn + due ? h('button', { class: 'primary', onclick: () => go(`#/study/${deck.id}`) }, `Study Now (${learn + due})`) : null,
+      quiz ? h('button', { class: learn + due ? '' : 'primary', onclick: () => go(`#/cards/${deck.id}`) }, `Flashcards (${quiz})`) : null) : null,
     files.length ? table('File', files.map((b) => fileRow(b)))
       : h('div', { class: 'box center muted' }, 'This deck is empty. Add as many files as you like; you can choose several at once.')),
   h('button', { class: files.length ? '' : 'primary', onclick: () => pickFiles(deck.id) }, 'Add Files'),
@@ -226,7 +286,7 @@ const addFiles = safe(async (files, deckId) => {
   toast([count ? `${plural(count, 'file')} added` : '', ...errors].filter(Boolean).join('\n'), errors.length ? 9000 : 2500);
   if (!inReader()) go(deckId ? `#/deck/${deckId}` : '#/');
 });
-const inReader = () => /^#\/(read|study)/.test(location.hash);
+const inReader = () => /^#\/(read|study|cards)/.test(location.hash);
 addEventListener('dragover', (e) => { e.preventDefault(); if (!inReader()) $app.classList.add('dropping'); });
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) $app.classList.remove('dropping'); });
 addEventListener('drop', (e) => { e.preventDefault(); $app.classList.remove('dropping'); if (!inReader()) addFiles([...e.dataTransfer.files], deckById(/^#\/deck\/(.+)/.exec(location.hash)?.[1])?.id); });
@@ -235,6 +295,7 @@ addEventListener('drop', (e) => { e.preventDefault(); $app.classList.remove('dro
 function overview(b) {
   const t = today(), mine = cardsOf(b.id).sort((x, y) => x.from - y.from);
   const { learn, due } = S.counts(mine, t);
+  const quiz = flashCount([b]), start = learn + due + quiz ? '' : 'primary';
   const waiting = b.read.length ? S.toRuns(b.read).map(S.fmtRange).join(', ') : '';
   page('', h('div', { class: 'wrap' },
     deckOf(b) ? h('p', { class: 'center small', style: 'margin:0 0 4px' }, h('button', { class: 'link muted', onclick: () => go(homeOf(b)) }, `← ${deckOf(b).name}`)) : null,
@@ -243,7 +304,8 @@ function overview(b) {
     h('div', { class: 'counts' }, 'New pages:', h('b', { class: 'n' }, String(unread(b))), 'Learning:', h('b', { class: 'l' }, String(learn)), 'To revise:', h('b', { class: 'd' }, String(due))),
     h('div', { class: 'row mid', style: 'margin-bottom:22px' },
       learn + due ? h('button', { class: 'primary', onclick: () => go(`#/study/${b.id}`) }, 'Study Now') : null,
-      h('button', { class: learn + due ? '' : 'primary', onclick: () => go(`#/read/${b.id}`) }, b.pos > 1 || mine.length ? `Continue Reading (page ${b.pos})` : 'Start Reading')),
+      quiz ? h('button', { class: learn + due ? '' : 'primary', onclick: () => go(`#/cards/${b.id}`) }, `Flashcards (${quiz})`) : null,
+      h('button', { class: start, onclick: () => go(`#/read/${b.id}`) }, b.pos > 1 || mine.length ? `Continue Reading (page ${b.pos})` : 'Start Reading')),
     waiting ? h('div', { class: 'box row' }, h('span', { style: 'flex:1' }, `You read pages ${waiting} but have not added them to revision.`),
       h('button', { onclick: () => addDialog(b, () => route()) }, 'Add')) : null,
     mine.length ? h('div', { class: 'box scroll' }, h('table', { class: 'browse' },
@@ -255,8 +317,12 @@ function overview(b) {
 }
 
 function highlightsView(scope) {
-  const { el, exportNow } = hl.library(scope);
-  page('Highlights', el, h('button', { class: 'primary', onclick: exportNow }, 'Export'));
+  const quiz = h('button', { class: 'primary', onclick: () => go(`#/cards/${quiz.dataset.scope || 'all'}`) });
+  const { el, exportNow } = hl.library(scope, (id) => {
+    const n = flashCount(scopeOf(id).list);
+    quiz.dataset.scope = id; quiz.hidden = !n; quiz.textContent = `Flashcards (${n})`;
+  });
+  page('Highlights', el, quiz, h('button', { onclick: exportNow }, 'Export'));
 }
 
 const cardState = (c) => (c.suspended ? 'Suspended' : c.done ? 'Finished' : whenText(c.due));
@@ -326,19 +392,22 @@ function scheduleEditor(o) {
 }
 
 /** Options for a deck or a file; both can have a name, their own steps, and be deleted. */
-function optionsDialog({ title, name, opts, inherited, stepsLabel, extra, askDelete, onDelete, onSave }) {
+function optionsDialog({ title, name, opts, inherited, stepsLabel, extra, quiz, inheritedQuiz, askDelete, onDelete, onSave }) {
   const input = h('input', { value: name });
   const custom = h('input', { type: 'checkbox' });
   custom.checked = !!opts;
   const ed = scheduleEditor(opts || inherited);
   const move = h('input', { type: 'checkbox' });
+  const cardsOn = h('select', {}, h('option', { value: '' }, inheritedQuiz), h('option', { value: 'on' }, 'On'), h('option', { value: 'off' }, 'Off'));
+  cardsOn.value = quiz == null ? '' : quiz ? 'on' : 'off';
   const sync = () => { ed.el.hidden = !custom.checked; };
   custom.addEventListener('change', sync); sync();
   const err = h('p', { class: 'error' });
   const d = dialog(title,
     h('label', { class: 'field' }, h('span', {}, 'Name'), input), extra,
+    h('label', { class: 'field' }, h('span', {}, 'Flashcards from highlights'), cardsOn),
     h('label', { class: 'check' }, custom, h('span', {}, stepsLabel)), ed.el,
-    h('label', { class: 'check' }, move, h('span', {}, 'Also move pages already waiting to these steps')), err,
+    h('label', { class: 'check' }, move, h('span', {}, 'Also move what is already waiting to these steps')), err,
     h('div', { class: 'row' },
       h('button', { class: 'danger', onclick: safe(async () => {
         if (!await confirmBox(...askDelete, 'Delete')) return;
@@ -347,37 +416,46 @@ function optionsDialog({ title, name, opts, inherited, stepsLabel, extra, askDel
       h('button', { onclick: () => d.close() }, 'Cancel'),
       h('button', { class: 'primary', onclick: safe(async () => {
         let next;
-        try { next = { name: input.value.trim(), opts: custom.checked ? ed.value() : null, move: move.checked }; if (!next.name) throw new Error('Enter a name'); await onSave(next); } catch (e) { err.textContent = e.message; return; }
+        try { next = { name: input.value.trim(), opts: custom.checked ? ed.value() : null, flash: cardsOn.value ? cardsOn.value === 'on' : null, move: move.checked }; if (!next.name) throw new Error('Enter a name'); await onSave(next); } catch (e) { err.textContent = e.message; return; }
         d.close(); route();
       }) }, 'Save')));
 }
 
+const flashOf = (list) => { const ids = new Set(list.map((b) => b.id)); return [...flash.values()].filter((c) => ids.has(c.bookId)); };
 async function deleteBooks(list, deck) {
   const ids = new Set(list.map((b) => b.id));
   const logs = (await db.all('log')).filter((l) => ids.has(l.bookId));
-  await db.write(['decks', 'books', 'contents', 'cards', 'log', 'marks'], (tx) => {
+  await db.write(['decks', 'books', 'contents', 'cards', 'log', 'marks', 'flash'], (tx) => {
     if (deck) tx.decks.delete(deck.id);
     ids.forEach((id) => { tx.books.delete(id); tx.contents.delete(id); });
     marks.filter((m) => ids.has(m.bookId)).forEach((m) => tx.marks.delete(m.id));
+    flashOf(list).forEach((c) => tx.flash.delete(c.id));
     cards.filter((c) => ids.has(c.bookId)).forEach((c) => tx.cards.delete(c.id));
     logs.forEach((l) => tx.log.delete(l.id));
   });
   undo = null;
 }
 
+/** Moves the waiting pages and flashcards of these files to other steps. */
+function reschedule(tx, list, opts) {
+  cardsIn(list).forEach((c) => tx.cards.put(S.reschedule(c, opts)));
+  flashOf(list).forEach((c) => tx.flash.put(S.reschedule(c, opts)));
+}
+
 function deckOptions(deck) {
   const files = booksIn(deck);
   optionsDialog({
     title: 'Deck Options', name: deck.name, opts: deck.opts, inherited: settings, stepsLabel: 'Use different steps for this deck',
+    quiz: deck.flash, inheritedQuiz: `As in Settings (${settings.flash ? 'on' : 'off'})`,
     askDelete: ['Delete deck?', files.length
       ? `"${deck.name}", the ${plural(files.length, 'file')} in it with their highlights and revision history will be deleted from this browser. This cannot be undone.`
       : `The empty deck "${deck.name}" will be deleted.`],
     onDelete: async () => { await deleteBooks(files, deck); go('#/'); },
-    onSave: async ({ name, opts, move }) => {
-      const next = { ...deck, name: checkName(name, deck), opts };
-      await db.write(['decks', 'cards'], (tx) => {
+    onSave: async ({ name, opts, flash: on, move }) => {
+      const next = { ...deck, name: checkName(name, deck), opts, flash: on };
+      await db.write(['decks', 'cards', 'flash'], (tx) => {
         tx.decks.put(next);
-        if (move) cardsIn(files.filter((b) => !b.opts)).forEach((c) => tx.cards.put(S.reschedule(c, opts || settings)));
+        if (move) reschedule(tx, files.filter((b) => !b.opts), opts || settings);
       });
     },
   });
@@ -388,14 +466,15 @@ function fileOptions(b) {
   where.value = deckOf(b)?.id || '';
   optionsDialog({
     title: 'File Options', name: b.title, opts: b.opts, inherited: optsOf(b), stepsLabel: 'Use different steps for this file',
+    quiz: b.flash, inheritedQuiz: `As in ${deckOf(b) ? 'its deck' : 'Settings'} (${(deckOf(b)?.flash ?? settings.flash) ? 'on' : 'off'})`,
     extra: h('label', { class: 'field' }, h('span', {}, 'Deck'), where),
     askDelete: ['Delete file?', `"${b.title}" with its highlights and revision history will be deleted from this browser. This cannot be undone.`],
     onDelete: async () => { await deleteBooks([b]); go(homeOf(b)); },
-    onSave: async ({ name, opts, move }) => {
-      const next = { ...b, title: name, opts, deckId: where.value || null };
-      await db.write(['books', 'cards'], (tx) => {
+    onSave: async ({ name, opts, flash: on, move }) => {
+      const next = { ...b, title: name, opts, flash: on, deckId: where.value || null };
+      await db.write(['books', 'cards', 'flash'], (tx) => {
         tx.books.put(next);
-        if (move) cardsOf(b.id).forEach((c) => tx.cards.put(S.reschedule(c, optsOf(next))));
+        if (move) reschedule(tx, [b], optsOf(next));
       });
     },
   });
@@ -468,12 +547,12 @@ async function openBook(book, stage, onJump, study = false) {
         task = p.render({ canvas, viewport });
         try { await task.promise; } catch (e) { if (e?.name === 'RenderingCancelledException') return; throw e; }
         if (mine !== job) return;
-        const layer = new (getPdfjs().TextLayer)({ textContentSource: p.streamTextContent(), container: words, viewport: p.getViewport({ scale: width / base.width }) });
-        await layer.render().catch((e) => console.warn('No text on this page', e)); // still readable as a picture
+        const content = await p.getTextContent().catch((e) => { console.warn('No text on this page', e); return { items: [], styles: {}, lang: null }; }); // still readable as a picture
+        await new (getPdfjs().TextLayer)({ textContentSource: content, container: words, viewport: p.getViewport({ scale: width / base.width }) }).render();
         if (mine !== job) return;
         stage.replaceChildren(wrap);
         stage.scrollTo(0, 0);
-        attach({ page: n, wrap, text: words, root: document, canvas });
+        attach({ page: n, wrap, text: words, root: document, canvas, around: (at) => pdfContext(p, content.items, at) });
       },
       close() { job++; hand?.destroy(); task?.cancel(); doc.loadingTask.destroy(); },
     };
@@ -508,7 +587,8 @@ async function openBook(book, stage, onJump, study = false) {
       });
       stage.replaceChildren(host);
       stage.scrollTo(0, 0);
-      attach({ page: n, wrap, text: wrap.querySelector('.body') || wrap, root });
+      const text = wrap.querySelector('.body') || wrap;
+      attach({ page: n, wrap, text, root, around: (at) => around(htmlPieces(text), at) });
       if (anchor) root.getElementById(anchor)?.scrollIntoView();
     },
     close() { hand?.destroy(); },
@@ -573,6 +653,7 @@ function bindReader(stage, { next, prev, key, redraw }) {
   return () => { clearTimeout(timer); ac.abort(); };
 }
 
+let returnTo = null; // the flashcards from which a page was opened
 const DWELL = 3000; // a page counts as read after this long, or as soon as you turn it
 
 async function readView(book, mine, at, markId) {
@@ -581,7 +662,9 @@ async function readView(book, mine, at, markId) {
   let target = marks.find((m) => m.id === markId); // opened from a highlight
   let peek = !!target; // looking up a highlight is not reading the page
   if (at) history.replaceState(null, '', `#/read/${book.id}`);
-  const back = () => { if (book.read.length) addDialog(book, () => go(`#/file/${book.id}`), true); else go(`#/file/${book.id}`); };
+  const home = returnTo || `#/file/${book.id}`;
+  returnTo = null;
+  const back = () => { if (book.read.length) addDialog(book, () => go(home), true); else go(home); };
   const { stage, bar, state, tools } = readerShell(book.title, back);
   const view = await openBook(book, stage, (p, id) => jump(p, id));
   if (mine !== routeId) { view.close(); return; }
@@ -661,6 +744,10 @@ function addDialog(book, done, leaving = false) {
 // ---------- study ----------
 const RATINGS = [['again', 'Again'], ['hard', 'Hard'], ['good', 'Good'], ['easy', 'Easy']];
 
+const answers = (card, opts, rate) => h('div', { class: 'answers' }, RATINGS.map(([r, label]) =>
+  h('div', { class: 'answer' }, h('span', {}, S.previewLabel(card, r, opts, today())), h('button', { onclick: () => rate(r) }, label))));
+const undoButton = (kind, onclick) => (undo?.kind === kind ? h('button', { class: 'plain', title: 'Undo last answer (Ctrl+Z)', 'aria-label': 'Undo last answer', onclick }, '↶') : '');
+
 /** inScope: Set of file ids to study, or null for everything. */
 async function studyView(inScope, home, mine) {
   const scoped = () => (inScope ? cards.filter((c) => inScope.has(c.bookId)) : cards);
@@ -669,18 +756,18 @@ async function studyView(inScope, home, mine) {
   cleanup = () => { unbind?.(); view?.close(); };
 
   const undoLast = safe(async () => {
-    if (!undo || busy) return;
-    const u = undo; undo = null;
-    await db.write(['cards', 'log'], (tx) => { tx.cards.put(u.card); tx.log.delete(u.logId); });
-    cards = cards.map((c) => (c.id === u.card.id ? u.card : c));
+    if (undo?.kind !== 'cards' || busy) return;
+    const { before, logId } = undo; undo = null;
+    await db.write(['cards', 'log'], (tx) => { tx.cards.put(before); tx.log.delete(logId); });
+    cards = cards.map((c) => (c.id === before.id ? before : c));
     toast('Review undone');
-    await start(u.card);
+    await start(before);
   });
 
   const start = async (force) => {
     unbind?.(); unbind = null;
     card = force || pool()[0];
-    if (!card) { view?.close(); view = null; return finished(home, undoLast); }
+    if (!card) { view?.close(); view = null; return finished(home, 'cards', undoLast); }
     const book = bookOf(card.bookId);
     let tools;
     ({ stage, bar, state, tools } = readerShell(book.title, () => go(home)));
@@ -717,12 +804,12 @@ async function studyView(inScope, home, mine) {
     const { learn, due } = S.counts(scoped(), today());
     const o = optsOf(bookOf(card.bookId));
     bar.replaceChildren(
-      ...(undo ? [h('button', { class: 'plain', title: 'Undo last answer (Ctrl+Z)', 'aria-label': 'Undo last answer', onclick: undoLast }, '↶')] : []),
+      undoButton('cards', undoLast),
       h('span', { class: 'small', title: 'Learning + due' }, h('span', { class: 'l' }, String(learn)), ' + ', h('span', { class: 'd' }, String(due))),
       h('button', { onclick: prev, disabled: n <= card.from, 'aria-label': 'Previous page' }, '‹'),
       h('span', { class: 'muted small' }, `Page ${n} (${n - card.from + 1} of ${card.to - card.from + 1})`),
       ...(n < card.to ? [h('button', { class: 'primary', onclick: next }, 'Next Page ›')]
-        : [h('div', { class: 'answers' }, RATINGS.map(([r, label]) => h('div', { class: 'answer' }, h('span', {}, S.previewLabel(card, r, o, today())), h('button', { onclick: () => rate(r) }, label))))]));
+        : [answers(card, o, rate)]));
     await view.show(n, anchor);
   });
 
@@ -733,7 +820,7 @@ async function studyView(inScope, home, mine) {
       const before = card, after = S.review(card, rating, optsOf(bookOf(card.bookId)), today());
       const entry = { id: uid(), cardId: card.id, bookId: card.bookId, day: today(), at: Date.now(), rating, pages: card.to - card.from + 1 };
       await db.write(['cards', 'log'], (tx) => { tx.cards.put(after); tx.log.put(entry); });
-      undo = { card: before, logId: entry.id };
+      undo = { kind: 'cards', before, logId: entry.id };
       cards = cards.map((c) => (c.id === after.id ? after : c));
       if (mine === routeId) await start();
     } finally { busy = false; }
@@ -741,12 +828,99 @@ async function studyView(inScope, home, mine) {
   await start();
 }
 
-function finished(home, undoLast) {
-  const all = home === '#/';
+/** kind: what was just finished, 'cards' (pages) or 'flash'. The other kind may still be waiting. */
+function finished(home, kind, undoLast) {
+  const id = home.split('/')[2] || 'all', { list } = scopeOf(id), all = home === '#/';
+  const pages = kind === 'flash' ? S.queue(cardsIn(list), today()).length : 0, plan = flashIn(list), quiz = kind === 'cards' ? flashCount(list) : 0;
+  const more = kind === 'flash' ? Math.min(20, plan.waiting) : 0;
   page('', h('div', { class: 'wrap center' }, h('h1', {}, 'Congratulations!'),
-    h('p', {}, all ? 'You have finished all revision for today.' : 'You have finished this for now.'),
-    undo ? h('button', { onclick: undoLast }, 'Undo last answer') : null, ' ',
-    h('button', { class: 'primary', onclick: () => go(home) }, all ? 'Decks' : 'Back')));
+    h('p', {}, pages ? `All flashcards are done. ${plural(pages, 'page set')} left to revise.` : quiz ? `All pages are done. ${plural(quiz, 'flashcard')} left.`
+      : all ? 'You have finished all revision for today.' : 'You have finished this for now.'),
+    more ? h('p', { class: 'muted small' }, `${plural(plan.waiting, 'more highlight')} not asked yet. Up to ${settings.newCards} new ones come each day.`) : null,
+    h('div', { class: 'row mid' },
+      undo?.kind === kind ? h('button', { onclick: undoLast }, 'Undo last answer') : null,
+      more ? h('button', { onclick: safe(async () => { const t = today(); await saveSettings({ moreNew: { day: t, n: (settings.moreNew?.day === t ? settings.moreNew.n : 0) + more } }); route(); }) }, `${more} more today`) : null,
+      pages ? h('button', { class: 'primary', onclick: () => go(`#/study/${id}`) }, 'Study pages') : null,
+      quiz ? h('button', { class: 'primary', onclick: () => go(`#/cards/${id}`) }, `Flashcards (${quiz})`) : null,
+      h('button', { class: pages || quiz ? '' : 'primary', onclick: () => go(home) }, all ? 'Decks' : 'Back'))));
+}
+
+/** Flashcards from highlights. id: a deck, a file or 'all'. */
+async function cardsView(id, mine) {
+  const { list, home } = scopeOf(id), turns = new Map(), now = () => flashIn(list);
+  let card = null, m = null, shown = null, open = false, busy = false, shell, stage, bar, unbind = null;
+  cleanup = () => { unbind?.(); closePdfs(); };
+
+  const undoLast = safe(async () => {
+    if (undo?.kind !== 'flash' || busy) return;
+    const u = undo; undo = null;
+    await db.write(['flash', 'log'], (tx) => { if (u.before) tx.flash.put(u.before); else tx.flash.delete(u.id); tx.log.delete(u.logId); });
+    if (u.before) flash.set(u.id, u.before); else flash.delete(u.id);
+    toast('Answer undone');
+    await start(u.id);
+  });
+
+  const start = async (want) => {
+    unbind?.(); unbind = null;
+    const queue = F.queue(now(), turns);
+    card = queue.find((c) => c.id === want) || queue[0];
+    if (!card) return finished(home, 'flash', undoLast);
+    m = marks.find((x) => x.id === card.id); open = false;
+    const book = bookOf(m.bookId);
+    shell = readerShell(book.title, () => go(home));
+    ({ stage, bar } = shell);
+    stage.classList.add('desk');
+    shell.tools.append(iconButton('speak', 'Read aloud', () => { const t = shown?.say(); if (t) hl.speak(t); else toast('There is no text to read here'); }), iconButton('note', 'Edit this flashcard (E)', edit));
+    shell.state.redraw = draw;
+    unbind = bindReader(stage, { next: () => show(), prev() {}, redraw() {}, key(e) {
+      const onButton = /^(BUTTON|A)$/.test(e.target.tagName);
+      if (e.ctrlKey || e.metaKey) { if (e.key.toLowerCase() !== 'z') return false; undoLast(); return true; }
+      if ((e.key === ' ' || e.key === 'Enter') && !onButton) { if (open) rate('good'); else show(); return true; }
+      if (e.key.toLowerCase() === 'e') { edit(); return true; }
+      if (open && /^[1-4]$/.test(e.key)) { rate(RATINGS[e.key - 1][0]); return true; }
+      return false;
+    } });
+    await improve(m, book).catch((e) => console.warn('Could not look around the highlights', e)); // the card still works
+    if (mine === routeId) draw();
+  };
+
+  const draw = () => {
+    const back = `#/cards/${id}`, face = full(m), size = settings.font / 100;
+    shown = cardFace(face, { opened: () => show(), look: { zoom: settings.zoom, invert: settings.invertPdf },
+      source: h('button', { class: 'link small source', onclick: () => { returnTo = back; go(`#/read/${m.bookId}/${m.page}/${m.id}`); } }, `${bookOf(m.bookId).title} · page ${m.page} ›`) });
+    shown.el.style.fontSize = `${size}em`;
+    if (settings.readFont === 'sans') shown.el.classList.add('sans');
+    if (settings.spacing) shown.el.style.setProperty('--lead', settings.spacing);
+    shell.state.isPdf = F.onPage(face); // which sizes the Aa button offers
+    stage.replaceChildren(shown.el);
+    stage.scrollTo(0, 0);
+    if (open) shown.reveal();
+    drawBar();
+  };
+  const drawBar = () => {
+    const { fresh, learn, due } = now(), n = (l, cls) => h('span', { class: cls }, String(l.length));
+    bar.replaceChildren(undoButton('flash', undoLast),
+      h('span', { class: 'small', title: 'New + answered Again + due' }, n(fresh, 'n'), ' + ', n(learn, 'l'), ' + ', n(due, 'd')),
+      open ? answers(card, optsOf(bookOf(m.bookId)), rate) : h('button', { class: 'primary', onclick: show }, 'Show Answer'));
+  };
+  const show = () => { if (!open && shown) { open = true; shown.reveal(); drawBar(); } };
+  const edit = () => { const was = card.id; hl.editNote(m, () => { if (F.isCard(m)) draw(); else if (was === card.id) start(); }, false); };
+
+  const rate = safe(async (rating) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const before = flash.get(card.id), t = today();
+      const after = { ...S.review(card, rating, optsOf(bookOf(card.bookId)), t), first: before?.first ?? t };
+      const entry = { id: uid(), cardId: card.id, bookId: card.bookId, day: t, at: Date.now(), rating }; // no pages: that tells it from a page review
+      await db.write(['flash', 'log'], (tx) => { tx.flash.put(after); tx.log.put(entry); });
+      flash.set(after.id, after); turns.set(after.id, entry.at);
+      undo = { kind: 'flash', id: card.id, before, logId: entry.id };
+      hl.stopSpeaking();
+      if (mine === routeId) await start();
+    } finally { busy = false; }
+  });
+  await start();
 }
 
 // ---------- browse / stats ----------
@@ -770,19 +944,27 @@ async function statsView() {
   const days = new Set(log.map((l) => l.day));
   let streak = 0;
   for (let d = days.has(t) ? t : t - 1; days.has(d); d--) streak++;
-  const now = log.filter((l) => l.day === t);
+  const now = log.filter((l) => l.day === t && l.pages), quizzed = log.filter((l) => l.day === t && !l.pages).length;
   const tile = (v, label) => h('div', { class: 'box' }, h('b', {}, String(v)), label);
   const active = cards.filter((c) => !c.done && !c.suspended);
   const upcoming = Map.groupBy ? Map.groupBy(active, (c) => Math.max(c.due, t)) : active.reduce((m, c) => { const k = Math.max(c.due, t); m.set(k, [...(m.get(k) || []), c]); return m; }, new Map());
+  const later = new Map(), plan = flashIn(books);
+  const add = (day, n) => { if (n) { later.set(day, (later.get(day) || 0) + n); if (!upcoming.has(day)) upcoming.set(day, []); } };
+  for (const m of marks) {
+    const b = bookOf(m.bookId), c = b && flashOn(b) && F.isCard(m) && (flash.get(m.id) || firstCard(m));
+    if (c && !c.done && (c.reps || c.due > t)) add(Math.max(c.due, t), 1);
+  }
+  add(t, plan.fresh.length);
   const pagesIn = books.reduce((s, b) => s + b.total - unread(b), 0);
   page('Stats', h('div', { class: 'wrap' },
     h('div', { class: 'tiles' }, tile(now.length, 'sets revised today'), tile(now.reduce((s, l) => s + l.pages, 0), 'pages revised today'),
-      tile(streak, 'day streak'), tile(pagesIn, 'pages in revision')),
+      tile(quizzed, 'flashcards today'), tile(streak, 'day streak'), tile(pagesIn, 'pages in revision'), tile(flash.size, 'flashcards in revision')),
     h('div', { class: 'box scroll' }, h('h2', {}, 'Coming up'),
       upcoming.size ? h('table', { class: 'browse' }, h('tbody', {}, [...upcoming].sort((a, b) => a[0] - b[0]).slice(0, 30).map(([day, cs]) =>
         h('tr', {}, h('td', { style: 'white-space:nowrap;vertical-align:top' }, whenText(day)),
-          h('td', {}, cs.map((c) => h('div', {}, `${bookOf(c.bookId)?.title ?? ''}: ${S.fmtRange([c.from, c.to])}`)))))))
-        : h('p', { class: 'muted' }, 'Nothing scheduled yet.'))));
+          h('td', {}, cs.map((c) => h('div', {}, `${bookOf(c.bookId)?.title ?? ''}: ${S.fmtRange([c.from, c.to])}`)), later.has(day) ? h('div', {}, plural(later.get(day), 'flashcard')) : null)))))
+        : h('p', { class: 'muted' }, 'Nothing scheduled yet.'),
+      plan.waiting ? h('p', { class: 'muted small' }, `${plural(plan.waiting, 'highlight')} not asked yet, up to ${settings.newCards} new ones come each day.`) : null)));
 }
 
 // ---------- settings ----------
@@ -801,22 +983,28 @@ function settingsView() {
     }));
     return el;
   };
+  const quiz = h('input', { type: 'checkbox', onchange: safe(() => saveSettings({ flash: quiz.checked })) });
+  quiz.checked = settings.flash;
   const invert = h('input', { type: 'checkbox', onchange: safe(() => saveSettings({ invertPdf: invert.checked })) });
   invert.checked = settings.invertPdf;
   const time = h('input', { type: 'time', value: '20:00' });
 
   page('Settings', h('div', { class: 'wrap' },
     h('section', { class: 'box' }, h('h2', {}, 'Spaced repetition'), ed.el,
-      h('label', { class: 'check' }, move, h('span', {}, 'Also move pages already waiting to these steps')),
+      h('label', { class: 'check' }, move, h('span', {}, 'Also move what is already waiting to these steps')),
       h('button', { class: 'primary', onclick: safe(async () => {
         const v = ed.value();
-        await db.write(['kv', 'cards'], (tx) => {
+        await db.write(['kv', 'cards', 'flash'], (tx) => {
           tx.kv.put({ ...settings, ...v, sharedMod: Date.now() });
-          if (move.checked) cards.filter((c) => optsOf(bookOf(c.bookId)) === settings).forEach((c) => tx.cards.put(S.reschedule(c, v)));
+          if (move.checked) reschedule(tx, books.filter((b) => optsOf(b) === settings), v);
         });
         await load(); toast('Saved');
       }) }, 'Save steps'),
       h('p', { class: 'muted small' }, 'A deck or a file can have its own steps: use the ⚙ next to it.')),
+    h('section', { class: 'box' }, h('h2', {}, 'Flashcards'),
+      h('label', { class: 'check' }, quiz, h('span', {}, 'Ask me my highlights as flashcards')),
+      h('p', { class: 'muted small', style: 'margin-top:-6px' }, 'Words are hidden, and you recall them. They come back on the steps above. A deck or a file can have its own choice: use the ⚙ next to it.'),
+      field('New flashcards a day', number('newCards', 0, 999), 'Highlights that were never asked before. The latest come first.')),
     syncSection(),
     h('section', { class: 'box' }, h('h2', {}, 'Reading'),
       field('Theme', theme),
@@ -934,7 +1122,7 @@ function reminder(hhmm) {
 async function backup() {
   toast('Preparing backup…', 600000);
   const zip = new (await loadZip())();
-  zip.file('data.json', JSON.stringify({ app: 'page-repeat', version: 3, decks, books, marks, cards, log: await db.all('log'), settings }));
+  zip.file('data.json', JSON.stringify({ app: 'page-repeat', version: 4, decks, books, marks, cards, flash: [...flash.values()], log: await db.all('log'), settings }));
   for (const b of books) {
     const { pdf, ...rest } = await db.get('contents', b.id);
     zip.file(`contents/${b.id}.json`, JSON.stringify(rest));
@@ -957,7 +1145,7 @@ const restore = safe(async (file) => {
   const zip = await (await loadZip()).loadAsync(file).catch(bad);
   let data;
   try { data = JSON.parse(await zip.file('data.json').async('string')); } catch { bad(); }
-  if (data?.app !== 'page-repeat' || ![1, 2, 3].includes(data.version) || ![data.books, data.cards, data.log, data.decks ?? [], data.marks ?? []].every(Array.isArray)) bad();
+  if (data?.app !== 'page-repeat' || ![1, 2, 3, 4].includes(data.version) || ![data.books, data.cards, data.log, data.decks ?? [], data.marks ?? [], data.flash ?? []].every(Array.isArray)) bad();
   if ((books.length || decks.length) && !await confirmBox('Restore backup?', `This replaces the ${plural(books.length, 'file')} and all decks in this browser with the ${plural(data.books.length, 'file')} in the backup${syncing.on ? ', and on every device you sync' : ''}.`, 'Replace')) return;
   toast('Restoring…', 600000);
   const contents = [];
@@ -972,7 +1160,7 @@ const restore = safe(async (file) => {
     tx.contents.clear();
     contents.forEach((x) => tx.contents.put(x));
     for (const name of SYNCED) {
-      const list = data[name] || [], keep = new Set(list.map((x) => x.id)); // older backups have no decks or highlights
+      const list = data[name] || [], keep = new Set(list.map((x) => x.id)); // older backups have no decks, highlights or flashcards
       current[name].filter((id) => !keep.has(id)).forEach((id) => tx[name].delete(id));
       list.forEach((x) => tx[name].put(x));
     }

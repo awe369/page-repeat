@@ -8,7 +8,7 @@ import { importFile } from './importers.js';
 
 const API = 'https://api.github.com/repos/';
 const MAX_FILE = 70e6; // GitHub refuses requests near 100 MB, and base64 adds a third
-const FORMAT = 2; // raise when older apps would lose data by syncing
+const FORMAT = 3; // raise when older apps would lose data by syncing
 const REPO = /^[\w-]+\/[\w.-]+$/;
 
 export class SyncError extends Error {}
@@ -99,7 +99,8 @@ async function readRemote(cfg, sha) {
   try { data = JSON.parse(await (await blob(cfg, sha)).text()); } catch (e) { if (e instanceof SyncError) throw e; }
   // Never overwrite something we do not understand
   if (data?.version === 1) data.marks ??= []; // from before highlights
-  if (data?.app !== 'page-repeat' || ![1, FORMAT].includes(data.version) || ![...SYNCED, 'tomb'].every((k) => Array.isArray(data[k]))) {
+  if (data?.version <= 2) data.flash ??= []; // from before flashcards
+  if (data?.app !== 'page-repeat' || ![1, 2, FORMAT].includes(data.version) || ![...SYNCED, 'tomb'].every((k) => Array.isArray(data[k]))) {
     throw new SyncError('data.json in the sync repository is damaged or from a newer version. Refresh the app. Nothing was changed');
   }
   return data;

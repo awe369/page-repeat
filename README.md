@@ -1,6 +1,6 @@
 # Page Repeat
 
-Anki jaisa spaced repetition, lekin flashcards ki jagah **kitaab ke pages** par. File daalo, kuch pages padho, aur wahi pages tay kiye hue dino par wapas aate hain.
+Anki jaisa spaced repetition, **kitaab ke pages** par. File daalo, kuch pages padho, aur wahi pages tay kiye hue dino par wapas aate hain. Jo highlight karte ho, uske **flashcards** apne aap bante hain.
 
 Supported files: **PDF, EPUB, Word (.docx), HTML, TXT**
 
@@ -26,6 +26,24 @@ Keyboard: `←` `→` page badlo, `Space` scroll/next, `1`-`4` answer, `Ctrl+Z` 
 Default steps: `1d 3d 7d 1mo`. **Settings → Repetition steps** mein kuch bhi likho, jaise `1d 2d 5d 2w 1mo 3mo`. Neeche asli tareekhein dikhti hain. Har gap pichhli revision ke din se gina jaata hai.
 
 Aakhri step ke baad teen option hain: wahi gap repeat, gap badhate jao, ya khatam. Kisi deck ya file ke alag steps ke liye uske saamne ⚙ dabao. File ke steps sabse pehle maane jaate hain, phir deck ke, phir Settings wale.
+
+## Highlights ke flashcards
+
+Har highlight apne aap ek flashcard hai. Pehli baar wo pehle step par poocha jaata hai (default: agle din), phir pages ki tarah hi steps par wapas aata hai. Purane highlights par bhi chalta hai.
+
+1. **Decks** par *flashcards from your highlights* dabao. Sirf ek deck ya file ke liye use kholkar, ya Highlights tab mein, **Flashcards** dabao.
+2. Khaali jagah mein kya tha, socho. **Show Answer** dabao, ya ek-ek khaali jagah par tap karke kholo.
+3. Again / Hard / Good / Easy chuno, matlab wahi jo pages mein hai.
+
+- **Kya chhupta hai:** 6 shabd tak ka highlight poora chhupta hai, aur uske aas-paas ka vaakya dikhta hai. Lambe highlight mein 4 jagah tak: pehle tareekh aur number, phir naam, phir bade shabd.
+- **Apne shabd chunna:** card ya highlight par pencil dabao, aur jo shabd chhupane hain un par tap karo.
+- **Apna sawaal:** note ke aakhir mein `?` lagao, jaise "Plassey mein kaun jeeta?". Tab note sawaal hai aur highlight jawaab. Baaki notes jawaab ke saath dikhte hain.
+- **Picture wala highlight:** usmein note likhoge tab card banega. Picture sawaal hai, note jawaab.
+- **Hindi PDF:** kai PDF apna Hindi text toota hua dete hain, isliye wahan asli page ka tukda dikhta hai, jismein shabd dhake hote hain. Chhota lage to **Aa** se zoom karo.
+- **Din ke naye cards:** 20 tak, sabse naye highlights pehle. Settings mein number badal sakte ho, ya khatam hone par *more today* dabao.
+- **Band karna:** ek highlight ke liye pencil dabakar *Ask me this on a flashcard* hatao. Deck ya file ke liye ⚙, sabke liye Settings.
+
+Keyboard: `Space` jawaab, phir Good; `1`-`4` answer; `E` badlo; `Ctrl+Z` undo.
 
 ## Highlights aur notes
 
@@ -84,7 +102,7 @@ Koi build step nahi hai.
 
 ```
 npm start   # http://localhost:8000
-npm test    # scheduler tests
+npm test    # unit tests
 ```
 
-`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/export.js` aur `js/pdfmarks.js` / `js/bookepub.js` / `js/bookdocx.js` / `js/bookhtml.js` / `js/booktxt.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
+`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/flashcards.js` flashcard par kya poochna hai, `js/flashview.js` uska card, `js/context.js` highlight ke aas-paas ka vaakya, `js/export.js` aur `js/pdfmarks.js` / `js/bookepub.js` / `js/bookdocx.js` / `js/bookhtml.js` / `js/booktxt.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.

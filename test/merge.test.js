@@ -52,3 +52,10 @@ test('highlights merge like other records and go with their book', () => {
   assert.equal(both(lib({ marks: [mark('1', 1)] }), lib({ marks: [mark('2', 1)] })).marks.length, 2);
   assert.equal(both(lib({ marks: [mark('1', 1)] }), lib({ books: [], tomb: [{ key: 'books/b', mod: 5 }] })).marks.length, 0);
 });
+
+test('an answered flashcard and an edited note on two devices both survive; without its highlight a card goes', () => {
+  const mark = (mod, note) => ({ id: 'm', bookId: 'b', mod, note }), flash = (mod, step) => ({ id: 'm', bookId: 'b', mod, step });
+  const m = both(lib({ marks: [mark(1, '')], flash: [flash(9, 2)] }), lib({ marks: [mark(5, 'new note')], flash: [flash(2, 1)] }));
+  assert.deepEqual([m.marks[0].note, m.flash[0].step], ['new note', 2]);
+  assert.equal(both(lib({ marks: [mark(1, '')], flash: [flash(9, 2)] }), lib({ tomb: [{ key: 'marks/m', mod: 5 }, { key: 'flash/m', mod: 5 }] })).flash.length, 0);
+});

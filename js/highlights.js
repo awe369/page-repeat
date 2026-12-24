@@ -1,6 +1,7 @@
 // Everything the user sees around highlights: the pop-up toolbar, note editor, lists, export, quote cards.
 import { h, uid, plural, toast, safe, dialog, download, icon, iconButton, copyText } from './ui.js';
-import { COLORS, colorOf, currentRange, toOffsets, readable, context, createLayer, areaPicker, crop } from './marks.js';
+import { COLORS, colorOf, currentRange, toOffsets, readable, createLayer, areaPicker, crop } from './marks.js';
+import { blanks, face, onPage, words } from './flashcards.js';
 import * as out from './export.js';
 import { CARD_THEMES, drawCard, coverImage } from './card.js';
 import { loadZip, importFile } from './importers.js';
@@ -12,7 +13,10 @@ import { highlightedTxt } from './booktxt.js';
 import { bookText } from './place.js';
 import * as db from './db.js';
 
-/** app: { marks(), books(), bookOf(id), deckOf(book), decks(), settings(), saveSettings(), save(mark), remove(mark), isDark(), go(hash) } */
+/**
+ * app: { marks(), books(), bookOf(id), deckOf(book), decks(), settings(), saveSettings(), save(mark), isDark(), go(hash),
+ * remove(mark) -> function that brings it back, flashOn(book), full(mark) -> with the words around it, next(mark) -> when its flashcard comes }
+ */
 let app;
 export const init = (x) => { app = x; };
 
@@ -52,7 +56,7 @@ function openPop(getRect, kids, onKey) {
 const swatches = (current, pick) => h('div', { class: 'swatches' }, Object.entries(COLORS).map(([k, v], i) =>
   h('button', { class: 'swatch', type: 'button', style: `--c:${v}`, title: `${name(k)} (${i + 1})`, 'aria-label': name(k), 'aria-pressed': String(k === current), onclick: () => pick(k) })));
 
-function speak(text) {
+export function speak(text) {
   if (!('speechSynthesis' in window)) { toast('This browser cannot read aloud'); return; }
   if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
   const u = new SpeechSynthesisUtterance(text);
@@ -71,8 +75,8 @@ function markPop(m, getRect, changed) {
   const edit = () => { closePop(); editNote(m, changed); };
   const remove = safe(async () => {
     closePop();
-    await app.remove(m); changed();
-    toastUndo('Highlight deleted', async () => { await app.save(m); changed(); });
+    const back = await app.remove(m); changed();
+    toastUndo('Highlight deleted', async () => { await back(); changed(); });
   });
   openPop(getRect, [
     swatches(m.color, (color) => update({ color })), h('i', { class: 'sep' }),
@@ -97,9 +101,9 @@ function toastUndo(msg, undo) {
 // ---------- on the page ----------
 /**
  * Adds highlighting to a rendered page. wrap: positioned box; text: element with the page's words;
- * root: document or shadow root; canvas: the PDF page's canvas, if any.
+ * root: document or shadow root; canvas: the PDF page's canvas, if any; around({start, end}): the sentence there, see context.js.
  */
-export function attach({ book, page, wrap, text, root, canvas, study }) {
+export function attach({ book, page, wrap, text, root, canvas, study, around }) {
   const hiding = () => !!study && app.settings().hideMarks;
   const layer = createLayer({ wrap, text, hiding, dark: app.isDark,
     marks: () => app.marks().filter((m) => m.bookId === book.id && m.page === page),
@@ -124,7 +128,7 @@ export function attach({ book, page, wrap, text, root, canvas, study }) {
     if (!at) { if (pop?.selection) closePop(); return; }
     const full = text.textContent, quote = readable(text, at, isPdf);
     if (!quote) return;
-    const extra = { ...at, text: full.slice(at.start, at.end), quote, ...context(full, at) };
+    const extra = { ...at, text: full.slice(at.start, at.end), quote, ...around(at), v: 2 };
     const keys = Object.keys(COLORS), copy = range.cloneRange();
     openPop(() => copy.getBoundingClientRect(), [
       swatches(null, (color) => create({ ...extra, color })), h('i', { class: 'sep' }),
@@ -162,49 +166,86 @@ export function attach({ book, page, wrap, text, root, canvas, study }) {
 }
 
 // ---------- note editor ----------
-function quoteView(m) {
+export function quoteView(m) {
   const img = m.img && /^data:image\/jpeg;base64,/.test(m.img) ? h('img', { src: m.img, alt: `Part of page ${m.page}` }) : null;
   return img || h('blockquote', { class: m.style === 'line' ? 'under' : '' }, h('span', {}, m.quote));
 }
 
-export function editNote(m, changed = () => {}) {
-  let color = m.color;
-  const note = h('textarea', { rows: 5, placeholder: 'Your thoughts, a question, a memory trick…', 'aria-label': 'Note' });
+/** The highlight with its words as switches: pressed ones are hidden on the flashcard. */
+function wordPicker(quote, chosen, toggle) {
+  const kids = [];
+  let at = 0;
+  words(quote).forEach((w, i) => {
+    const from = quote.indexOf(w, at);
+    kids.push(quote.slice(at, from), h('button', { class: 'word', type: 'button', 'aria-pressed': String(chosen.includes(i)), onclick: (e) => e.target.setAttribute('aria-pressed', String(toggle(i))) }, w));
+    at = from + w.length;
+  });
+  return h('blockquote', { class: 'words' }, kids);
+}
+
+/** typing: open the keyboard at once. */
+export function editNote(m, changed = () => {}, typing = true) {
+  let color = m.color, own = m.blanks?.length ? m.blanks : null; // own: indexes of the words the user chose to hide
+  const cards = app.flashOn(app.bookOf(m.bookId)), pdf = app.bookOf(m.bookId)?.type === 'pdf' && !!m.quote;
+  const check = (on, text) => { const box = h('input', { type: 'checkbox', onchange: () => paint() }); box.checked = on; return [box, h('label', { class: 'check' }, box, h('span', {}, text))]; };
+  const [ask, askRow] = check(!m.skip, 'Ask me this on a flashcard'), [page, pageRow] = check(onPage(app.full(m)), 'Show it there as a picture of the page');
+  const note = h('textarea', { rows: 4, placeholder: 'Your thoughts, a memory trick… End it with ? to make it the question on the flashcard.', 'aria-label': 'Note' });
   note.value = m.note || '';
-  const holder = h('div', { class: 'edit', style: `--c:${colorOf(m)}` });
+  const holder = h('div', { class: 'edit', style: `--c:${colorOf(m)}` }), hint = h('p', { class: 'muted small', style: 'margin:0' });
+  const draft = () => ({ ...app.full(m), note: note.value.trim(), blanks: own, look: page.checked ? 'page' : 'text' });
   const paint = () => {
+    const f = cards && ask.checked ? face(draft()) : null, pick = f?.ask === 'text';
+    const toggle = (i) => {
+      const now = own || blanks(draft());
+      own = now.includes(i) ? now.filter((x) => x !== i) : [...now, i].sort((a, b) => a - b);
+      explain();
+      return own.includes(i);
+    };
+    const explain = () => hint.replaceChildren(...(!f ? [] : f.ask === 'note' ? ['Your note is the question, and the highlight is the answer.']
+      : f.ask === 'picture' ? [note.value.trim() ? 'The picture is asked, and your note is the answer.' : 'Add a note to get a flashcard: the picture is asked, and your note is the answer.']
+        : !pick ? [] : own && !own.length ? ['No word is marked, so they will be chosen for you.']
+          : ['The marked words are hidden on the flashcard. Tap a word to change that. ', own ? h('button', { class: 'link', type: 'button', onclick: () => { own = null; paint(); } }, 'Choose for me') : '']));
     holder.style.setProperty('--c', COLORS[color]);
-    holder.replaceChildren(quoteView(m), swatches(color, (c) => { color = c; paint(); }));
+    holder.replaceChildren(pick ? wordPicker(m.quote, blanks(draft()), toggle) : quoteView(m), hint, swatches(color, (c) => { color = c; paint(); }));
+    pageRow.hidden = !cards || !pdf || !ask.checked;
+    askRow.hidden = !cards;
+    explain();
   };
+  let last = '';
+  note.addEventListener('input', () => { const kind = JSON.stringify([!!note.value.trim(), face(draft()).ask]); if (kind !== last) { last = kind; paint(); } });
   paint();
-  const save = safe(async () => { Object.assign(m, { note: note.value.trim(), color }); await app.save(m); d.close(); changed(); });
+  const save = safe(async () => {
+    Object.assign(m, { note: note.value.trim(), color, skip: !ask.checked, blanks: own?.length ? own : undefined,
+      look: pdf && page.checked !== !!app.full(m).scan ? (page.checked ? 'page' : 'text') : undefined });
+    await app.save(m); d.close(); changed();
+  });
   note.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); });
-  const d = dialog('Note', h('p', { class: 'muted small', style: 'margin:-8px 0 10px' }, sourceOf(m)), holder, note,
+  const d = dialog('Note', h('p', { class: 'muted small', style: 'margin:-8px 0 10px' }, sourceOf(m)), holder, note, h('div', { class: 'cardopts' }, askRow, pageRow),
     h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { onclick: () => d.close() }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save')));
-  note.focus();
+  if (typing || !matchMedia('(pointer: coarse)').matches) note.focus();
 }
 
 // ---------- lists ----------
 function markCard(m, { onOpen, changed, brief }) {
-  const book = app.bookOf(m.bookId);
+  const book = app.bookOf(m.bookId), next = app.next(m);
   return h('article', { class: 'mark', style: `--c:${colorOf(m)}`, 'data-id': m.id },
     h('button', { class: 'quote', 'aria-label': `Open page ${m.page}`, onclick: () => onOpen(m) }, quoteView(m)),
     m.note ? h('p', { class: 'marknote' }, m.note) : null,
-    h('footer', {}, h('span', { class: 'muted small' }, brief ? `Page ${m.page}` : `${book?.title ?? ''} · page ${m.page}`),
+    h('footer', {}, h('span', { class: 'muted small' }, brief ? `Page ${m.page}` : `${book?.title ?? ''} · page ${m.page}`, next ? h('span', { class: 'next' }, ` · Flashcard: ${next}`) : null),
       h('span', { class: 'acts' },
         iconButton('note', 'Edit note', () => editNote(m, changed)),
         m.quote ? iconButton('copy', 'Copy', () => copyText(`${m.quote}\n— ${sourceOf(m)}`)) : null,
         m.quote ? iconButton('card', 'Make a picture', () => cardDialog(m)) : null,
         iconButton('trash', 'Delete highlight', safe(async () => {
-          await app.remove(m); changed();
-          toastUndo('Highlight deleted', async () => { await app.save(m); changed(); });
+          const back = await app.remove(m); changed();
+          toastUndo('Highlight deleted', async () => { await back(); changed(); });
         })))));
 }
 
 const matches = (m, q) => `${m.quote} ${m.note} ${app.bookOf(m.bookId)?.title}`.toLowerCase().includes(q);
 
-/** The Highlights screen. scope: a file or deck id, or undefined. */
-export function library(scope) {
+/** The Highlights screen. scope: a file or deck id, or undefined. onScope(id): called with it now and when it changes. */
+export function library(scope, onScope) {
   let color = '', newest = false;
   const search = h('input', { type: 'search', placeholder: 'Search highlights and notes', 'aria-label': 'Search highlights' });
   const where = h('select', { 'aria-label': 'Deck or file' }, h('option', { value: '' }, 'All files'),
@@ -236,7 +277,9 @@ export function library(scope) {
         app.marks().length ? null : h('p', { class: 'muted' }, 'Open a file and select some words. Pick a colour, and they are saved here.'))]));
   };
   [search, where, sort].forEach((x) => x.addEventListener('input', fill));
+  where.addEventListener('input', () => onScope(where.value));
   fill();
+  onScope(where.value);
 
   const pool = app.marks().filter((m) => m.quote && app.bookOf(m.bookId)).sort((a, b) => (a.id < b.id ? -1 : 1));
   const pick = !scope && pool.length > 2 ? pool[Math.floor(Date.now() / 864e5) % pool.length] : null;

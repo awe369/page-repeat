@@ -80,7 +80,7 @@ td { padding: 4px 8px; }
 .check { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 14px; }
 .preview { background: var(--bg); border-radius: 6px; padding: 9px 11px; margin: -4px 0 14px; font-size: 13px; }
 .error { color: var(--learn); min-height: 1.4em; font-size: 14px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px; }
 .tiles .box { margin: 0; text-align: center; } .tiles b { display: block; font-size: 25px; }
 
 dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); padding: 20px; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 30px); overflow: auto; }
@@ -163,6 +163,31 @@ textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); bo
 .choice { text-align: left; padding: 12px 14px; border-radius: 12px; display: grid; gap: 2px; align-content: start; }
 .cardview { display: block; margin: 0 auto; max-width: 100%; max-height: 56dvh; border-radius: 12px; box-shadow: 0 10px 30px #0004; }
 
+/* flashcards */
+.stage.desk { background: var(--bg); }
+.flash { padding: max(20px, 13vh) 14px 24px; }
+.fcard { width: 100%; max-width: 680px; margin: 0 auto; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 36px 30px 24px; position: relative; overflow: hidden; box-shadow: 0 16px 44px #00000014, 0 2px 6px #0000000d; animation: rise .16s ease-out; }
+.fcard::before { content: ""; position: absolute; inset: 0 0 auto; height: 7px; background: var(--c); }
+.fq { margin: 0; font: 1.4em/var(--lead, 1.75) Georgia, "Noto Serif", "Noto Serif Devanagari", "Noto Sans Devanagari", serif; white-space: pre-line; overflow-wrap: anywhere; }
+.sans .fq, .sans blockquote { font-family: system-ui, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif; }
+.tie { white-space: nowrap; } .blank { font: inherit; line-height: 1.3; border: 0; border-radius: 9px; padding: 0 20px; margin: 0 1px; background: color-mix(in srgb, var(--c) 62%, var(--card)); }
+.blank:hover:not(:disabled) { background: var(--c); color: #111; }
+.fq mark { color: inherit; font-weight: 600; background: color-mix(in srgb, var(--c) 42%, transparent); border-radius: 6px; padding: 1px 5px; box-decoration-break: clone; -webkit-box-decoration-break: clone; animation: show .22s ease-out; }
+@keyframes show { from { background: var(--c); } }
+.fback { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.fback .marknote { margin: 0 0 12px; font-size: 1em; } .fcard blockquote { font-size: 1.2em; } .fcard img { max-width: 100%; max-height: 56dvh; display: block; margin: 0 auto 14px; border-radius: 10px; background: #fff; }
+.source { color: var(--muted); }
+.strip { overflow-x: auto; margin: -8px -14px 0; -webkit-mask-image: linear-gradient(transparent, #000 var(--fade) calc(100% - var(--fade)), transparent); mask-image: linear-gradient(transparent, #000 var(--fade) calc(100% - var(--fade)), transparent); } .strip > div { position: relative; } .strip canvas { display: block; width: 100%; height: auto; }
+.strip i, .cover { position: absolute; border-radius: 5px; padding: 0; } .strip i { background: color-mix(in srgb, var(--c) 50%, transparent); mix-blend-mode: multiply; pointer-events: none; }
+:root[data-theme="dark"] .strip i, :root[data-theme="black"] .strip i { mix-blend-mode: normal; background: color-mix(in srgb, var(--c) 32%, transparent); }
+.cover, .cover:hover:not(:disabled) { border: 0; background: var(--c); box-shadow: inset 0 0 0 1px #0002; } .fback .strip { margin-bottom: 12px; }
+.measure { position: fixed; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+.hero.slim { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 15px 20px; font-size: 16px; }
+.cardslink { display: block; padding: 0 0 6px; font-size: 13px; color: var(--due); }
+.words { line-height: 1.95; } .word { font: inherit; line-height: 1.35; border: 1px dashed transparent; border-radius: 6px; background: none; padding: 0 3px; }
+.word[aria-pressed="true"], .word[aria-pressed="true"]:hover:not(:disabled) { background: color-mix(in srgb, var(--c) 60%, transparent); border-color: var(--fg); }
+.edit p .link { color: var(--new); padding: 0; } .cardopts { margin-top: 12px; } .cardopts .check { margin: 0 0 8px; }
+
 /* reader side panel and look sheet */
 dialog.panel { margin: 0 0 0 auto; height: 100dvh; max-height: none; width: min(410px, 100vw); border-radius: 18px 0 0 18px; border-width: 0 0 0 1px; padding: 18px 16px; overflow: hidden; display: flex; flex-direction: column; animation: slide .18s ease-out; }
 @keyframes slide { from { transform: translateX(40px); opacity: 0; } }
@@ -191,6 +216,7 @@ dialog.sheet::backdrop { background: #0003; }
 
 @media (max-width: 560px) {
   .filters { grid-template-columns: 1fr 1fr; } .filters input { grid-column: 1 / -1; } .filters select { max-width: none; width: 100%; }
+  .tiles { grid-template-columns: 1fr 1fr; } .fcard { padding: 30px 20px 18px; } .fq { font-size: 1.3em; }
   .choices { grid-template-columns: 1fr; gap: 7px; } .choice { padding: 9px 12px; }
 }
-@media (prefers-reduced-motion: reduce) { .pop, dialog.panel { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pop, dialog.panel, .fcard, .fq mark { animation: none; } }
