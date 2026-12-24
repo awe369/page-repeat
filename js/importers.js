@@ -248,7 +248,9 @@ export async function importFile(file, limit) {
       for (const line of decode(await file.arrayBuffer()).split(/\r?\n/)) {
         if (line.trim()) doc.body.append(Object.assign(doc.createElement('p'), { textContent: line }));
       }
-      return fromHtml(doc.documentElement.outerHTML, limit, 'txt', title);
+      const book = fromHtml(doc.documentElement.outerHTML, limit, 'txt', title);
+      book.content.txt = await dataUrl(file);
+      return book;
     }
     case 'doc': throw new Error('Old .doc files are not supported. Open it in Word or Google Docs and save as .docx');
     default: throw new Error('Use a PDF, EPUB, DOCX, HTML or TXT file');

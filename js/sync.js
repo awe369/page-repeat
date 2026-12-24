@@ -1,7 +1,7 @@
 // Syncs the library through a private GitHub repository that the user owns.
 //   data.json            decks, files' details, revision dates, history
 //   files/<id>.pdf       the PDF itself
-//   files/<id>.json.gz   text and pictures of other formats, and the original Word or HTML file
+//   files/<id>.json.gz   text and pictures of other formats, and the original Word, HTML or TXT file
 import * as db from './db.js';
 import { canonical, SYNCED } from './merge.js';
 import { importFile } from './importers.js';
@@ -77,7 +77,7 @@ async function upload(cfg, book) {
   const { id, pdf, ...rest } = await db.get('contents', book.id);
   const pack = (x) => pipe(new Blob([JSON.stringify(x)]), new CompressionStream('gzip'));
   let data = pdf || await pack(rest);
-  if (data.size > MAX_FILE && (rest.docx || rest.html)) data = await pack({ ...rest, docx: undefined, html: undefined }); // the pages matter more than the original
+  if (data.size > MAX_FILE && (rest.docx || rest.html || rest.txt)) data = await pack({ ...rest, docx: undefined, html: undefined, txt: undefined }); // the pages matter more than the original
   if (data.size > MAX_FILE) return false;
   for (let i = 0; i < 4; i++) if (await putFile(cfg, pathOf(book), data, 'Add file')) return true;
   // 422 also means "already there": another device or tab got to it

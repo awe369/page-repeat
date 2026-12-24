@@ -8,6 +8,7 @@ import { annotate } from './pdfmarks.js';
 import { highlightedEpub } from './bookepub.js';
 import { highlightedDocx } from './bookdocx.js';
 import { highlightedHtml } from './bookhtml.js';
+import { highlightedTxt } from './booktxt.js';
 import { bookText } from './place.js';
 import * as db from './db.js';
 
@@ -304,6 +305,7 @@ export function panel({ book, toc, jump, searchText, changed }) {
 const ORIGINALS = {
   docx: { name: 'Word file', accept: '.docx', write: async (x) => highlightedDocx({ ...x, JSZip: await loadZip() }) },
   html: { name: 'HTML file', accept: '.html,.htm,.xhtml', write: highlightedHtml },
+  txt: { name: 'TXT file', accept: '.txt', write: highlightedTxt },
 };
 const askOriginal = (title, kind) => new Promise((res, rej) => {
   const input = h('input', { type: 'file', accept: kind.accept, hidden: true });
@@ -351,8 +353,8 @@ export function exportDialog(list) {
     try { await run(); d.close(); } finally { all.forEach((b) => { b.disabled = false; }); }
   }) }, h('b', {}, label), h('span', { class: 'muted small' }, about));
   /** Whole files with the highlights inside; several go into one ZIP. */
-  const copies = (which, kind, ext, make) => (which.length ? choice(which.length > 1 ? `${which.length} ${kind}s with highlights` : `${kind} with highlights`,
-    which.length > 1 ? 'Each whole file with highlights and notes inside, in one ZIP' : `The whole file, highlights and notes inside${groups.length > 1 ? `: ${which[0].title}` : ''}`, async () => {
+  const copies = (which, kind, ext, make, about) => (which.length ? choice(which.length > 1 ? `${which.length} ${kind}s with highlights` : `${kind} with highlights`,
+    about || (which.length > 1 ? 'Each whole file with highlights and notes inside, in one ZIP' : `The whole file, highlights and notes inside${groups.length > 1 ? `: ${which[0].title}` : ''}`), async () => {
       const done = new Map();
       let missed = 0;
       for (const [i, g] of which.entries()) {
@@ -378,6 +380,7 @@ export function exportDialog(list) {
     copies(pdfs, 'PDF', 'pdf', async (content, g) => { const r = await annotate(content.pdf, g.marks); return { blob: new Blob([r.bytes], { type: 'application/pdf' }), missed: r.missed }; }),
     copies(ofType('docx'), 'Word file', 'docx', originalCopy),
     copies(ofType('html'), 'HTML file', 'html', originalCopy),
+    copies(ofType('txt'), 'TXT file', 'txt', originalCopy, 'Words marked ==like this==, as plain text has no colours'),
     copies(texts, 'EPUB', 'epub', async (content, g) => highlightedEpub({ title: g.title, content, marks: g.marks, JSZip: await loadZip(), id: uid() })),
     choice('Highlights only, EPUB', 'Just your highlights, for Kindle and KOReader', async () => {
       const cover = coverImage(title === 'My Highlights' ? title : groups[0].title, plural(list.length, 'highlight'));
