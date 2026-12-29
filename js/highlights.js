@@ -15,7 +15,8 @@ import * as db from './db.js';
 
 /**
  * app: { marks(), books(), bookOf(id), deckOf(book), decks(), settings(), saveSettings(), save(mark), isDark(), go(hash),
- * remove(mark) -> function that brings it back, flashOn(book), full(mark) -> with the words around it, next(mark) -> when its flashcard comes }
+ * remove(mark) -> function that brings it back, flashOn(book), full(mark) -> with the words around it, next(mark) -> when its flashcard comes,
+ * mend(mark) -> resolves when the broken text of a PDF is repaired }
  */
 let app;
 export const init = (x) => { app = x; };
@@ -101,7 +102,8 @@ function toastUndo(msg, undo) {
 // ---------- on the page ----------
 /**
  * Adds highlighting to a rendered page. wrap: positioned box; text: element with the page's words;
- * root: document or shadow root; canvas: the PDF page's canvas, if any; around({start, end}): the sentence there, see context.js.
+ * root: document or shadow root; canvas: the PDF page's canvas, if any; around({start, end}, quote): what to save with it: the sentence
+ * around it, and the right words where a PDF gives them broken.
  */
 export function attach({ book, page, wrap, text, root, canvas, study, around }) {
   const hiding = () => !!study && app.settings().hideMarks;
@@ -119,7 +121,8 @@ export function attach({ book, page, wrap, text, root, canvas, study, around }) 
     document.getSelection().removeAllRanges();
     layer.draw();
     if (m.color !== markColor) await app.saveSettings({ markColor: m.color });
-    if (thenNote) editNote(m, layer.draw);
+    const mended = isPdf && m.quote && m.v < 3 ? app.mend(m).catch((e) => console.warn('Could not read this text', e)) : null;
+    if (thenNote) editNote(m, layer.draw, true, mended);
   });
 
   function offer() {
@@ -128,12 +131,12 @@ export function attach({ book, page, wrap, text, root, canvas, study, around }) 
     if (!at) { if (pop?.selection) closePop(); return; }
     const full = text.textContent, quote = readable(text, at, isPdf);
     if (!quote) return;
-    const extra = { ...at, text: full.slice(at.start, at.end), quote, ...around(at), v: 2 };
+    const extra = { ...at, text: full.slice(at.start, at.end), quote, v: 2, ...around(at, quote) };
     const keys = Object.keys(COLORS), copy = range.cloneRange();
     openPop(() => copy.getBoundingClientRect(), [
       swatches(null, (color) => create({ ...extra, color })), h('i', { class: 'sep' }),
       iconButton('line', 'Underline', () => create({ ...extra, style: 'line' })),
-      iconButton('note', 'Highlight and add note', () => create(extra, true)), ...textTools(quote),
+      iconButton('note', 'Highlight and add note', () => create(extra, true)), ...textTools(extra.quote),
     ], (k) => {
       if (keys[k - 1]) { create({ ...extra, color: keys[k - 1] }); return true; }
       if (k === 'h') { create(extra); return true; }
@@ -149,6 +152,10 @@ export function attach({ book, page, wrap, text, root, canvas, study, around }) 
     down = e.pointerType === 'mouse';
     if (pop && !pop.selection) closePop();
   }, { ...o, capture: true });
+  if (isPdf) document.addEventListener('copy', (e) => { // Ctrl+C gives the right words too
+    const range = currentRange(root), at = range && !e.target.closest?.('dialog, input, textarea') && toOffsets(range, text), said = at && around(at, null);
+    if (said?.quote) { e.clipboardData.setData('text/plain', said.quote); e.preventDefault(); }
+  }, o);
   document.addEventListener('pointerup', () => { down = false; later(20); }, o);
   document.addEventListener('selectionchange', () => later(250), o);
   document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') later(20); }, o);
@@ -183,18 +190,18 @@ function wordPicker(quote, chosen, toggle) {
   return h('blockquote', { class: 'words' }, kids);
 }
 
-/** typing: open the keyboard at once. */
-export function editNote(m, changed = () => {}, typing = true) {
-  let color = m.color, own = m.blanks?.length ? m.blanks : null; // own: indexes of the words the user chose to hide
+/** typing: open the keyboard at once. mended: promise, when the words are still being read from the page. */
+export function editNote(m, changed = () => {}, typing = true, mended = null) {
+  let color = m.color, fixing = null, own = m.blanks?.length ? m.blanks : null; // own: indexes of the words the user chose to hide
   const cards = app.flashOn(app.bookOf(m.bookId)), pdf = app.bookOf(m.bookId)?.type === 'pdf' && !!m.quote;
   const check = (on, text) => { const box = h('input', { type: 'checkbox', onchange: () => paint() }); box.checked = on; return [box, h('label', { class: 'check' }, box, h('span', {}, text))]; };
   const [ask, askRow] = check(!m.skip, 'Ask me this on a flashcard'), [page, pageRow] = check(onPage(app.full(m)), 'Show it there as a picture of the page');
   const note = h('textarea', { rows: 4, placeholder: 'Your thoughts, a memory trick… End it with ? to make it the question on the flashcard.', 'aria-label': 'Note' });
   note.value = m.note || '';
   const holder = h('div', { class: 'edit', style: `--c:${colorOf(m)}` }), hint = h('p', { class: 'muted small', style: 'margin:0' });
-  const draft = () => ({ ...app.full(m), note: note.value.trim(), blanks: own, look: page.checked ? 'page' : 'text' });
+  const draft = () => ({ ...app.full(m), ...(fixing && { quote: fixing.value.trim() || m.quote }), note: note.value.trim(), blanks: own, look: page.checked ? 'page' : 'text' });
   const paint = () => {
-    const f = cards && ask.checked ? face(draft()) : null, pick = f?.ask === 'text';
+    const f = cards && ask.checked ? face(draft()) : null, pick = f?.ask === 'text' && !fixing;
     const toggle = (i) => {
       const now = own || blanks(draft());
       own = now.includes(i) ? now.filter((x) => x !== i) : [...now, i].sort((a, b) => a - b);
@@ -206,7 +213,8 @@ export function editNote(m, changed = () => {}, typing = true) {
         : !pick ? [] : own && !own.length ? ['No word is marked, so they will be chosen for you.']
           : ['The marked words are hidden on the flashcard. Tap a word to change that. ', own ? h('button', { class: 'link', type: 'button', onclick: () => { own = null; paint(); } }, 'Choose for me') : '']));
     holder.style.setProperty('--c', COLORS[color]);
-    holder.replaceChildren(pick ? wordPicker(m.quote, blanks(draft()), toggle) : quoteView(m), hint, swatches(color, (c) => { color = c; paint(); }));
+    holder.replaceChildren(pick ? wordPicker(m.quote, blanks(draft()), toggle) : fixing || quoteView(m), fixing ? '' : hint,
+      pdf && !fixing ? h('p', { class: 'small', style: 'margin:0' }, h('button', { class: 'link', type: 'button', onclick: () => { fixing = h('textarea', { rows: 3, 'aria-label': 'Highlighted text' }); fixing.value = m.quote; paint(); fixing.focus(); } }, 'Correct the text')) : '', swatches(color, (c) => { color = c; paint(); }));
     pageRow.hidden = !cards || !pdf || !ask.checked;
     askRow.hidden = !cards;
     explain();
@@ -214,7 +222,10 @@ export function editNote(m, changed = () => {}, typing = true) {
   let last = '';
   note.addEventListener('input', () => { const kind = JSON.stringify([!!note.value.trim(), face(draft()).ask]); if (kind !== last) { last = kind; paint(); } });
   paint();
+  mended?.then(() => { if (d.open && !fixing) { own = null; paint(); } });
   const save = safe(async () => {
+    const typed = fixing?.value.trim();
+    if (typed && typed !== m.quote) { Object.assign(m, { raw: m.raw || m.quote, quote: typed, v: 3, read: false }); own = null; }
     Object.assign(m, { note: note.value.trim(), color, skip: !ask.checked, blanks: own?.length ? own : undefined,
       look: pdf && page.checked !== !!app.full(m).scan ? (page.checked ? 'page' : 'text') : undefined });
     await app.save(m); d.close(); changed();
@@ -231,7 +242,7 @@ function markCard(m, { onOpen, changed, brief }) {
   return h('article', { class: 'mark', style: `--c:${colorOf(m)}`, 'data-id': m.id },
     h('button', { class: 'quote', 'aria-label': `Open page ${m.page}`, onclick: () => onOpen(m) }, quoteView(m)),
     m.note ? h('p', { class: 'marknote' }, m.note) : null,
-    h('footer', {}, h('span', { class: 'muted small' }, brief ? `Page ${m.page}` : `${book?.title ?? ''} · page ${m.page}`, next ? h('span', { class: 'next' }, ` · Flashcard: ${next}`) : null),
+    h('footer', {}, h('span', { class: 'muted small' }, brief ? `Page ${m.page}` : `${book?.title ?? ''} · page ${m.page}`, next ? h('span', { class: 'next' }, ` · Flashcard: ${next}`) : null, m.read ? h('span', {}, ' · Read from the page image, may have mistakes') : null),
       h('span', { class: 'acts' },
         iconButton('note', 'Edit note', () => editNote(m, changed)),
         m.quote ? iconButton('copy', 'Copy', () => copyText(`${m.quote}\n— ${sourceOf(m)}`)) : null,

@@ -5,8 +5,10 @@ import { SHARED_SETTINGS, SYNCED } from './merge.js';
 import * as remote from './sync.js';
 import * as hl from './highlights.js';
 import * as F from './flashcards.js';
-import { cardFace, closePdfs, pdfOf } from './flashview.js';
-import { around, contextsOf, htmlPieces, pdfContext } from './context.js';
+import { cardFace, closePdfs } from './flashview.js';
+import { around, contextsOf, htmlPieces } from './context.js';
+import { describe, describeRead, pageText, plainText } from './pdftext.js';
+import { locate } from './marks.js';
 import { cleanPage } from './pages.js';
 
 import { h, uid, plural, toast, fail, safe, dialog, confirmBox, download, iconButton } from './ui.js';
@@ -69,7 +71,7 @@ hl.init({
       if (card) flash.set(m.id, card);
     };
   },
-  flashOn: (b) => !!b && flashOn(b), full: (m) => full(m),
+  flashOn: (b) => !!b && flashOn(b), full: (m) => full(m), mend: (m) => mend(bookOf(m.bookId), m.page),
   next(m) {
     const b = bookOf(m.bookId);
     if (!b || !flashOn(b) || !(m.quote || m.img)) return '';
@@ -95,17 +97,69 @@ function flashIn(list) {
   return F.plan(marks.filter((m) => ids.has(m.bookId) && F.isCard(m)), flash, { today: t, room, card: firstCard });
 }
 const flashCount = (list) => { const { fresh, learn, due } = flashIn(list); return fresh.length + learn.length + due.length; };
-const full = (m) => ({ ...m, ...contexts[m.id] });
+const full = (m) => (m.v >= 3 ? m : { ...m, ...contexts[m.id] });
 /** Works out the words around an older highlight, and others with it. Kept on this device only, so it never competes with an edit made elsewhere. */
 async function improve(mark, book) {
   if (mark.v || !mark.quote || contexts[mark.id]) return;
-  const old = marks.filter((m) => m.bookId === book.id && m.quote && !m.v && !contexts[m.id] && (book.type !== 'pdf' || m.page === mark.page)); // a PDF page takes a moment
+  if (book.type === 'pdf') { await mend(book, mark.page, true); return; }
+  const old = marks.filter((m) => m.bookId === book.id && m.quote && !m.v && !contexts[m.id]);
   const content = await db.get('contents', book.id);
   if (!content) return;
-  const found = await contextsOf(old, content, content.pdf && await pdfOf(book.id));
+  await keepContexts(contextsOf(old, content));
+}
+async function keepContexts(found) {
   const alive = new Set(marks.map((m) => m.id));
   contexts = { ...Object.fromEntries(Object.entries(contexts).filter(([id]) => alive.has(id))), ...found };
   await db.putLocal('kv', { key: 'contexts', of: contexts });
+}
+
+// ---------- broken text of PDFs, see pdftext.js ----------
+let mending = Promise.resolve();
+const unmended = (b, page) => marks.filter((m) => m.bookId === b.id && m.quote && !(m.v >= 3) && !contexts[m.id]?.done && (!page || m.page === page));
+/** Repairs the saved words of highlights, of one page or the whole file. quick: without reading pictures, which takes seconds. */
+function mend(book, page, quick = false) {
+  if (book?.type !== 'pdf' || !unmended(book, page).length) return Promise.resolve();
+  const work = async () => {
+    const pdf = unmended(book, page).length && (await db.get('contents', book.id))?.pdf;
+    if (!pdf) return;
+    const doc = await openPdf(pdf);
+    try {
+      for (const n of new Set(unmended(book, page).map((m) => m.page))) {
+        const p = await doc.getPage(n), t = await pageText(p), local = {};
+        for (const m of unmended(book, n)) {
+          const at = locate(t.raw, m), was = m.raw || m.quote;
+          if (!at) { local[m.id] = { ...contexts[m.id], done: true }; continue; }
+          const r = describe(p, t, at, was);
+          // Text that was fine stays as it is, so that an Anki deck made from it does not get second copies
+          if (!t.fix) { local[m.id] = m.v ? { done: true } : { pre: r.pre, post: r.post, ...(r.scan && { scan: true }), done: true }; continue; }
+          if (m.v && r.v >= 3 && !r.quote && r.pre === m.pre && r.post === m.post && !r.scan === !m.scan) { local[m.id] = { done: true }; continue; }
+          if (r.v >= 3 || !m.v) await patch(m, r);
+          if (r.v < 3 && !quick) await patch(m, await describeRead(p, t, at, was));
+        }
+        if (Object.keys(local).length) await keepContexts(local);
+        p.cleanup();
+      }
+    } finally { doc.loadingTask.destroy(); }
+  };
+  const run = quick ? work() : mending.catch(() => {}).then(work);
+  if (!quick) mending = run;
+  return run;
+}
+async function patch({ id, quote }, found) {
+  const saved = await db.mend(id, (m) => m.quote === quote && { ...m, scan: undefined, ...found, ...(found.quote && found.quote !== m.quote && { blanks: undefined }) });
+  const live = marks.find((m) => m.id === id);
+  if (saved && live) Object.assign(live, saved);
+}
+let mendTimer;
+/** Older highlights, a little after the app has opened. */
+function mendSoon() {
+  clearTimeout(mendTimer);
+  mendTimer = setTimeout(async () => {
+    const before = JSON.stringify(marks.map((m) => m.quote));
+    for (const b of books) await mend(b).catch((e) => console.warn('Could not repair the text of highlights', e)); // tried again next time
+    const idle = !document.querySelector('dialog[open]') && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName);
+    if (idle && /^#\/highlights/.test(location.hash) && before !== JSON.stringify(marks.map((m) => m.quote))) route();
+  }, 1500);
 }
 
 function coveredSet(bookId) {
@@ -125,7 +179,7 @@ const route = safe(async () => {
   document.querySelectorAll('dialog').forEach((d) => d.close());
   await load();
   if (mine !== routeId) return;
-  syncSoon();
+  syncSoon(); mendSoon();
   navigator.setAppBadge?.(S.queue(cards, today()).length + flashCount(books)).catch(() => {});
   const [name = '', arg, at, markId] = location.hash.replace(/^#\/?/, '').split('/');
   const book = bookOf(arg);
@@ -527,7 +581,7 @@ async function openBook(book, stage, onJump, study = false) {
     const doc = await openPdf(content.pdf);
     return {
       ...shared,
-      async text(n) { return (await (await doc.getPage(n)).getTextContent()).items.map((i) => i.str ?? '').join(''); },
+      async text(n) { return plainText(await pageText(await doc.getPage(n))); },
       async show(n) {
         const mine = ++job;
         task?.cancel();
@@ -547,12 +601,12 @@ async function openBook(book, stage, onJump, study = false) {
         task = p.render({ canvas, viewport });
         try { await task.promise; } catch (e) { if (e?.name === 'RenderingCancelledException') return; throw e; }
         if (mine !== job) return;
-        const content = await p.getTextContent().catch((e) => { console.warn('No text on this page', e); return { items: [], styles: {}, lang: null }; }); // still readable as a picture
-        await new (getPdfjs().TextLayer)({ textContentSource: content, container: words, viewport: p.getViewport({ scale: width / base.width }) }).render();
+        const t = await pageText(p).catch((e) => { console.warn('No text on this page', e); return { content: { items: [], styles: {}, lang: null }, raw: '', items: [], fix: null }; }); // still readable as a picture
+        await new (getPdfjs().TextLayer)({ textContentSource: t.content, container: words, viewport: p.getViewport({ scale: width / base.width }) }).render();
         if (mine !== job) return;
         stage.replaceChildren(wrap);
         stage.scrollTo(0, 0);
-        attach({ page: n, wrap, text: words, root: document, canvas, around: (at) => pdfContext(p, content.items, at) });
+        attach({ page: n, wrap, text: words, root: document, canvas, around: (at, quote) => describe(p, t, at, quote) });
       },
       close() { job++; hand?.destroy(); task?.cancel(); doc.loadingTask.destroy(); },
     };

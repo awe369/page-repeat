@@ -115,30 +115,12 @@ const OLD_FONT = /kruti|devlys|chanakya|walkman|shusha|akruti|shree-?(dev|lipi)|
 export const unreadable = (passage, page, fonts = []) =>
   ODD.test(passage) || (/[\u0900-\u0dff]/.test(passage) && ODD.test(page)) || fonts.some((f) => OLD_FONT.test(f));
 
-/** { pre, post } of a highlight in a PDF, and scan: true when its text is unreadable. page: drawn, or its fonts are unknown. */
-export function pdfContext(page, items, { start, end }) {
-  const full = items.map((x) => x.str ?? '').join(''), out = around(pdfPieces(items), { start, end });
-  const names = new Set();
-  let at = 0;
-  for (const x of items) { if (x.str && at < end && at + x.str.length > start) names.add(x.fontName); at += x.str?.length ?? 0; }
-  const fonts = [...names].map((n) => (page.commonObjs.has(n) ? page.commonObjs.get(n)?.name : '') || '');
-  return unreadable(out.pre + full.slice(start, end) + out.post, full, fonts) ? { ...out, scan: true } : out;
-}
-
-/** The same for saved highlights: { mark id: { pre, post, scan? } }. doc: the opened PDF, or null when content has pages. */
-export async function contextsOf(marks, content, doc) {
+/** { mark id: { pre, post } } for saved highlights in files other than PDF. */
+export function contextsOf(marks, content) {
   const out = {};
   for (const n of new Set(marks.map((m) => m.page))) {
-    let full, find;
-    if (doc) {
-      const page = await doc.getPage(n), { items } = await page.getTextContent();
-      await page.getOperatorList(); // loads the fonts
-      full = items.map((x) => x.str ?? '').join(''); find = (at) => pdfContext(page, items, at);
-    } else {
-      const pieces = htmlPieces(cleanPage(content.pages[n - 1]));
-      full = pieces.map((p) => p.text).join(''); find = (at) => around(pieces, at);
-    }
-    for (const m of marks.filter((x) => x.page === n)) { const at = locate(full, m); out[m.id] = at ? find(at) : {}; }
+    const pieces = htmlPieces(cleanPage(content.pages[n - 1])), full = pieces.map((p) => p.text).join('');
+    for (const m of marks.filter((x) => x.page === n)) { const at = locate(full, m); out[m.id] = at ? around(pieces, at) : {}; }
   }
   return out;
 }

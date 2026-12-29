@@ -62,6 +62,15 @@ export async function write(stores, fn) {
   await done;
   if (stores.some((s) => s !== 'contents')) events.changed();
 }
+/** Corrects a highlight without counting as an edit: any change the user made, here or on another device, stays newer. change(mark): the new one, or a false value. */
+export async function mend(id, change) {
+  const tx = (await open()).transaction('marks', 'readwrite'), done = finished(tx), s = tx.objectStore('marks');
+  let next = null;
+  s.get(id).onsuccess = (e) => { const m = e.target.result; next = (m && change(m)) || null; if (next) { next.mod = (m.mod || 0) + 1; s.put(next); } };
+  await done;
+  if (next) events.changed();
+  return next;
+}
 export const put = (s, v) => write([s], (t) => t[s].put(v));
 
 /** For this device's own notes: does not count as a change to sync. */

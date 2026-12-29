@@ -82,6 +82,7 @@ export function parts(m) {
 
 /** Where the hidden words are in m.text, which has the same words but the spaces and hyphens of the page: [[from, to]]. */
 export function spots(m) {
+  if (m.raw) m = { ...m, quote: m.raw, blanks: undefined, scan: true }; // repaired words are not those of the page
   const at = [], out = [];
   let t = 0, q = 0;
   for (const ch of m.quote.split('')) {

@@ -39,7 +39,7 @@ Har highlight apne aap ek flashcard hai. Pehli baar wo pehle step par poocha jaa
 - **Apne shabd chunna:** card ya highlight par pencil dabao, aur jo shabd chhupane hain un par tap karo.
 - **Apna sawaal:** note ke aakhir mein `?` lagao, jaise "Plassey mein kaun jeeta?". Tab note sawaal hai aur highlight jawaab. Baaki notes jawaab ke saath dikhte hain.
 - **Picture wala highlight:** usmein note likhoge tab card banega. Picture sawaal hai, note jawaab.
-- **Hindi PDF:** kai PDF apna Hindi text toota hua dete hain, isliye wahan asli page ka tukda dikhta hai, jismein shabd dhake hote hain. Chhota lage to **Aa** se zoom karo.
+- **Hindi PDF:** jahan text page ki tasveer se padha gaya hai, wahan card par asli page ka tukda dikhta hai, jismein shabd dhake hote hain. Chhota lage to **Aa** se zoom karo.
 - **Din ke naye cards:** 20 tak, sabse naye highlights pehle. Settings mein number badal sakte ho, ya khatam hone par *more today* dabao.
 - **Band karna:** ek highlight ke liye pencil dabakar *Ask me this on a flashcard* hatao. Deck ya file ke liye ⚙, sabke liye Settings.
 
@@ -52,6 +52,10 @@ PDF, EPUB, Word, HTML, TXT: sabmein chalta hai. Shabd select karo aur rang chuno
 - **5 rang, underline aur note.** Highlight par tap karke rang badlo, note likho, copy karo, suno, translate karo ya delete karo (Undo milta hai).
 - **Scanned PDF ya diagram:** upar box wale icon se us hisse par box kheecho; wo picture ki tarah save hota hai.
 - **Khud ka test:** revision mein aankh wala icon dabao. Saare highlights dhak jaate hain; pehle yaad karo, phir tap karke check karo.
+- **Hindi PDF ka toota text:** app use khud theek karta hai, purane highlights mein bhi. List, export, copy aur flashcards mein sahi shabd aate hain.
+  - Chrome, Google Docs ya LibreOffice se bani PDF, aur Kruti Dev, DevLys, Chanakya, Walkman Chanakya 905 font: seedha PDF ke andar se.
+  - Jin PDF mein akshar hi gayab hain (jaise Word se bani kai PDF) ya font anjaan hai: page ki tasveer se padha jaata hai, aapke hi device par. Pehli baar lagbhag 5 MB download hota hai. Aise highlight ke neeche *may have mistakes* likha hota hai.
+  - Galti dikhe to pencil dabakar **Correct the text** se theek karo.
 - **Highlights tab:** sab ek jagah, search, rang aur deck/file ka filter. Quote par tap karo to wahi page khulta hai.
 - **PDF ke andar highlights:** Export mein *PDF with highlights* chuno. Highlight, underline, box aur note asli PDF annotations ban jaate hain, jo doosre PDF apps mein bhi dikhte aur edit hote hain. Ye nayi copy hoti hai; original file nahi badalti. Changes se protected PDF par ye nahi chalta.
 - **Word file ke andar highlights:** *Word file with highlights* asli `.docx` ki copy banata hai. Rang aur underline text par lagte hain, notes Word comments ban jaate hain, baaki formatting waisi hi rehti hai. Jo Word files is feature se pehle daali thin, unke liye original file ek baar maangega.
@@ -105,4 +109,4 @@ npm start   # http://localhost:8000
 npm test    # unit tests
 ```
 
-`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/flashcards.js` flashcard par kya poochna hai, `js/flashview.js` uska card, `js/context.js` highlight ke aas-paas ka vaakya, `js/export.js` aur `js/pdfmarks.js` / `js/bookepub.js` / `js/bookdocx.js` / `js/bookhtml.js` / `js/booktxt.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
+`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/flashcards.js` flashcard par kya poochna hai, `js/flashview.js` uska card, `js/context.js` highlight ke aas-paas ka vaakya, `js/hindi.js` / `js/pdftext.js` / `js/ocr.js` PDF ka toota Hindi text, `js/export.js` aur `js/pdfmarks.js` / `js/bookepub.js` / `js/bookdocx.js` / `js/bookhtml.js` / `js/booktxt.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.

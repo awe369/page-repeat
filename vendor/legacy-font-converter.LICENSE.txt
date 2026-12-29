@@ -1,0 +1,48 @@
+MIT License
+
+Copyright (c) 2026 SmallSEOToolsPro
+Portions copyright (c) 2026 BharatType (Kruti Dev mapping table, MIT)
+Copyright (c) 2026 EasyHindiTyping (package implementation)
+Portions copyright (c) 2026 Md. Jehad (Jehadur Rahman Emran), Bijoy glyph data, MIT
+Portions copyright (c) 2026 Manoj Kumar Thapa (Preeti glyph data, MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+The Kruti Dev mapping is based on the converter archive supplied with this project.
+Its mapping reference is https://github.com/enanju/Kruti-Dev-Unicode.
+The upstream MIT notice credits SmallSEOToolsPro and identifies BharatType as the
+copyright holder for the Kruti Dev mapping table. See LICENSE for the notices.
+
+Reference comparison outputs in the development test suite were obtained from
+https://www.krutidevunicodeconverter.com/. The package uses its own engine.
+
+The Bijoy glyph data was adapted from the MIT-licensed Bijoy2Unicode table by
+Md. Jehad (Jehadur Rahman Emran). See LICENSE for the copyright notice.
+https://github.com/JehadurRE/Bijoy2Unicode/blob/2b4c4ab59c6ac682cbc82d7b0c739a127988e002/packages/bijoy2unicode/src/core.ts
+The preferred output spellings and pipeline were checked against the references
+listed in docs/bijoy.md and tests/bijoy/fixtures/README.md.
+
+The Preeti glyph data was adapted from the MIT-licensed nepali-unicode-tools
+project by Manoj Kumar Thapa. See LICENSE for the copyright notice.
+https://github.com/iammanoj807/nepali-unicode-tools/blob/3f12807b3bb8ddacdba7a561a64805e8c20b1c25/src/preeti.js
+See docs/preeti.md for the keyboard and font references.
+
+The Kantipur glyph table was checked against Grant Cox's MIT-licensed
+kantipurToUnicode project and its Altsys Fontographer 3.5 Kantipur Regular font.
+https://github.com/grantcox/kantipurToUnicode/tree/4b703d75480b6fe27af28bc1e5a0b4e8379b4823
+See docs/kantipur.md for verification and compatibility spellings.

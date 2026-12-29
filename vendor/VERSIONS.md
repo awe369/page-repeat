@@ -1,5 +1,8 @@
-- pdfjs-dist 6.5.438 — Apache-2.0
+- pdfjs-dist 6.5.438 — Apache-2.0, with one change made by tools/patch-pdfjs.py
 - jszip 3.10.2 — (MIT OR GPL-3.0-or-later)
 - mammoth 1.13.1 — BSD-2-Clause
 - dompurify 3.5.2 — (MPL-2.0 OR Apache-2.0)
 - @cantoo/pdf-lib 2.11.1 — MIT
+- legacy-font-converter 0.4.0 — MIT
+- tesseract.js 7.0.0, tesseract.js-core 7.0.0 — Apache-2.0
+- @tesseract.js-data/hin 1.0.0 (4.0.0_best_int) — MIT, data Apache-2.0
