@@ -1,5 +1,5 @@
 // Writes highlights into a copy of a PDF as standard annotations, which other PDF apps can show and edit.
-import { colorOf, lineRects, locate } from './marks.js';
+import { boxRects, colorOf, lineRects, locate } from './marks.js';
 import { openPdf, getPdfjs, loadPdfLib } from './importers.js';
 
 const num = (n) => +n.toFixed(2);
@@ -21,11 +21,12 @@ async function measure(doc, marks) {
       holder.style.setProperty('--total-scale-factor', '1');
       holder.replaceChildren(words);
       const mine = marks.filter((m) => m.page === n);
-      if (mine.some((m) => !m.box)) await new (getPdfjs().TextLayer)({ textContentSource: page.streamTextContent(), container: words, viewport }).render();
+      if (mine.some((m) => !m.box && !m.boxes)) await new (getPdfjs().TextLayer)({ textContentSource: page.streamTextContent(), container: words, viewport }).render();
       const box = holder.getBoundingClientRect(), full = words.textContent;
       for (const m of mine) {
         let rects = [];
         if (m.box) { const [x, y, w, h] = m.box; rects = [{ x: x * viewport.width, y: y * viewport.height, w: w * viewport.width, h: h * viewport.height }]; }
+        else if (m.boxes) rects = boxRects(m.boxes, viewport.width, viewport.height);
         else { const at = locate(full, m); if (at) rects = lineRects(words, at, box); }
         if (rects.length) out.set(m, rects.map((r) => [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => viewport.convertToPdfPoint(x, y))));
       }

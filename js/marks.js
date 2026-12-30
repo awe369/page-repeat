@@ -85,6 +85,21 @@ export function readable(text, { start, end }, isPdf) {
   return out.replace(/ +/g, ' ').replace(/ ?\n ?/g, '\n').trim();
 }
 
+/** Places of a highlight on a scanned page, one rectangle per line. boxes: see describeScan(). part: only these characters of it. */
+export function boxRects(boxes, W, H, [from, to] = [0, Infinity]) {
+  const out = [];
+  for (const [at, n, x, y, w, h] of boxes) {
+    const a = Math.max(from, at), b = Math.min(to, at + n);
+    if (b <= a) continue;
+    const r = { x: (x + w * (a - at) / n) * W, y: y * H, w: w * (b - a) / n * W, h: h * H }, prev = out.at(-1);
+    if (prev && r.x > prev.x && Math.abs(prev.y + prev.h / 2 - r.y - r.h / 2) < Math.max(prev.h, r.h) / 2) {
+      const bottom = Math.max(prev.y + prev.h, r.y + r.h);
+      prev.w = r.x + r.w - prev.x; prev.y = Math.min(prev.y, r.y); prev.h = bottom - prev.y;
+    } else out.push(r);
+  }
+  return out;
+}
+
 /** One rectangle per line of text, relative to `wrap`. */
 export function lineRects(text, { start, end }, box) {
   const out = [];
@@ -126,6 +141,7 @@ export function createLayer({ wrap, text, marks, hiding, dark, onPick }) {
 
   const rectsOf = (m, full, box) => {
     if (m.box) { const [x, y, w, h] = m.box; return [{ x: x * box.width, y: y * box.height, w: w * box.width, h: h * box.height }]; }
+    if (m.boxes) return boxRects(m.boxes, box.width, box.height);
     const at = locate(full, m);
     return at ? lineRects(text, at, box) : [];
   };

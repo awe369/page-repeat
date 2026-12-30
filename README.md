@@ -50,12 +50,16 @@ Keyboard: `Space` jawaab, phir Good; `1`-`4` answer; `E` badlo; `Ctrl+Z` undo.
 PDF, EPUB, Word, HTML, TXT: sabmein chalta hai. Shabd select karo aur rang chuno.
 
 - **5 rang, underline aur note.** Highlight par tap karke rang badlo, note likho, copy karo, suno, translate karo ya delete karo (Undo milta hai).
-- **Scanned PDF ya diagram:** upar box wale icon se us hisse par box kheecho; wo picture ki tarah save hota hai.
+- **Diagram ya photo:** upar box wale icon se us hisse par box kheecho; wo picture ki tarah save hota hai.
 - **Khud ka test:** revision mein aankh wala icon dabao. Saare highlights dhak jaate hain; pehle yaad karo, phir tap karke check karo.
 - **Hindi PDF ka toota text:** app use khud theek karta hai, purane highlights mein bhi. List, export, copy aur flashcards mein sahi shabd aate hain.
   - Chrome, Google Docs ya LibreOffice se bani PDF, aur Kruti Dev, DevLys, Chanakya, Walkman Chanakya 905 (NCERT) font: seedha PDF ke andar se.
   - Jin PDF mein akshar hi gayab hain (jaise Word se bani kai PDF) ya font anjaan hai: page ki tasveer se padha jaata hai, aapke hi device par. Pehli baar lagbhag 5 MB download hota hai. Aise highlight ke neeche *may have mistakes* likha hota hai.
   - Galti dikhe to pencil dabakar **Correct the text** se theek karo.
+- **Scan wali PDF** (jiske page sirf photo hain): page kholte hi app us par likhe shabd padh leta hai, Hindi aur English dono, aapke hi device par. Kuch second baad shabd waise hi select hote hain jaise kisi aur PDF mein.
+  - Pehli baar lagbhag 8 MB download hota hai, phir offline bhi chalta hai. Ek baar padha page yaad rehta hai.
+  - Search mein **Read them now** dabao to baaki scan page bhi padhe jaate hain.
+  - Haath ki likhai, dhundhli photo aur chhota text galat padha ja sakta hai. Pencil dabakar **Correct the text** se theek karo.
 - **Highlights tab:** sab ek jagah, search, rang aur deck/file ka filter. Quote par tap karo to wahi page khulta hai.
 - **PDF ke andar highlights:** Export mein *PDF with highlights* chuno. Highlight, underline, box aur note asli PDF annotations ban jaate hain, jo doosre PDF apps mein bhi dikhte aur edit hote hain. Ye nayi copy hoti hai; original file nahi badalti. Changes se protected PDF par ye nahi chalta.
 - **Word file ke andar highlights:** *Word file with highlights* asli `.docx` ki copy banata hai. Rang aur underline text par lagte hain, notes Word comments ban jaate hain, baaki formatting waisi hi rehti hai. Jo Word files is feature se pehle daali thin, unke liye original file ek baar maangega.
@@ -109,4 +113,4 @@ npm start   # http://localhost:8000
 npm test    # unit tests
 ```
 
-`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/flashcards.js` flashcard par kya poochna hai, `js/flashview.js` uska card, `js/context.js` highlight ke aas-paas ka vaakya, `js/hindi.js` / `js/pdftext.js` / `js/ocr.js` PDF ka toota Hindi text, `js/export.js` aur `js/pdfmarks.js` / `js/bookepub.js` / `js/bookdocx.js` / `js/bookhtml.js` / `js/booktxt.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.
+`js/scheduler.js` scheduling, `js/importers.js` file parsing, `js/paginate.js` page banana, `js/marks.js` highlight anchoring aur drawing, `js/highlights.js` unki screens, `js/flashcards.js` flashcard par kya poochna hai, `js/flashview.js` uska card, `js/context.js` highlight ke aas-paas ka vaakya, `js/hindi.js` / `js/pdftext.js` / `js/ocr.js` PDF ka toota Hindi text, `js/scan.js` scan page ke shabd, `js/export.js` aur `js/pdfmarks.js` / `js/bookepub.js` / `js/bookdocx.js` / `js/bookhtml.js` / `js/booktxt.js` exports, `js/db.js` storage, `js/sync.js` aur `js/merge.js` sync, `js/app.js` screens. Third-party libraries `vendor/` mein hain, unke versions `vendor/VERSIONS.md` mein.

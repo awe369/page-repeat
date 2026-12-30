@@ -1,7 +1,7 @@
 // Draws a flashcard: the question, and the answer in the same place. What is asked is decided in flashcards.js.
 import { h } from './ui.js';
 import { face, onPage, spots } from './flashcards.js';
-import { colorOf, lineRects, locate } from './marks.js';
+import { boxRects, colorOf, lineRects, locate } from './marks.js';
 import { getPdfjs, openPdf } from './importers.js';
 import { quoteView } from './highlights.js';
 import * as db from './db.js';
@@ -25,11 +25,16 @@ export function closePdfs() { pdfs.forEach(close); pdfs.clear(); }
 async function pageStrip(m, { cover, zoom, invert, width }) {
   const page = await (await pdfOf(m.bookId)).getPage(m.page), base = page.getViewport({ scale: 1 });
   const W = 1000, H = W * base.height / base.width; // all measuring is done on a page this wide
+  let lines, hidden, all;
   const words = h('div', { class: 'textLayer' });
   const box = h('div', { class: 'measure', style: `width:${W}px;height:${H}px;--total-scale-factor:${W / base.width}` }, words);
-  document.body.append(box);
-  let lines, hidden, all;
-  try {
+  if (m.boxes) { // a scanned page
+    lines = boxRects(m.boxes, W, H);
+    hidden = cover ? spots(m).map((s) => boxRects(m.boxes, W, H, s)) : [];
+    const items = (await db.get('scans', `${m.bookId}/${m.page}`))?.items; // not there if the highlight came from another device
+    all = items?.length ? items.map(([, x, y, w, tall]) => ({ x: x * W, y: y * H, w: w * W, h: tall * H })) : [...lines, { ...lines[0], x: 0, w: W }];
+  } else try {
+    document.body.append(box);
     await new (getPdfjs().TextLayer)({ textContentSource: await page.getTextContent(), container: words, viewport: page.getViewport({ scale: W / base.width }) }).render();
     const frame = box.getBoundingClientRect(), at = locate(words.textContent, m);
     if (!at) throw new Error('This highlight was not found on its page');
@@ -40,12 +45,12 @@ async function pageStrip(m, { cover, zoom, invert, width }) {
   } finally { box.remove(); }
 
   const size = lines.map((r) => r.h).sort((a, b) => a - b)[lines.length >> 1];
-  const from = Math.min(...lines.map((r) => r.y)) - 4 * size, to = Math.max(...lines.map((r) => r.y + r.h)) + 4 * size;
+  const from = Math.min(...lines.map((r) => r.y)) - 4 * size, to = Math.max(...lines.map((r) => r.y + r.h)) + 4 * size, blind = m.boxes && all.length === lines.length + 1;
   // Cut between two lines, never through one
   const mid = (r) => r.y + r.h / 2, near = all.filter((r) => mid(r) > from && mid(r) < to);
   const first = Math.min(...near.map((r) => r.y)), last = Math.max(...near.map((r) => r.y + r.h));
-  const top = Math.max(first - size, (first + Math.max(0, ...all.filter((r) => mid(r) <= from).map((r) => r.y + r.h))) / 2);
-  const bottom = Math.min(last + size, (last + Math.min(H, ...all.filter((r) => mid(r) >= to).map((r) => r.y))) / 2);
+  const top = blind ? Math.max(0, from) : Math.max(first - size, (first + Math.max(0, ...all.filter((r) => mid(r) <= from).map((r) => r.y + r.h))) / 2);
+  const bottom = blind ? Math.min(H, to) : Math.min(last + size, (last + Math.min(H, ...all.filter((r) => mid(r) >= to).map((r) => r.y))) / 2);
   const left = Math.max(0, Math.min(...all.map((r) => r.x)) - size), right = Math.min(W, Math.max(...all.map((r) => r.x + r.w)) + size);
   const w = right - left, tall = bottom - top, shown = width * zoom / 100;
 

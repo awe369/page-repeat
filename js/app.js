@@ -9,6 +9,7 @@ import { cardFace, closePdfs } from './flashview.js';
 import { around, contextsOf, htmlPieces } from './context.js';
 import { describe, describeRead, pageText, plainText } from './pdftext.js';
 import { locate } from './marks.js';
+import { FEW, describeScan, fill, isPicture, letters, textOf } from './scan.js';
 import { cleanPage } from './pages.js';
 
 import { h, uid, plural, toast, fail, safe, dialog, confirmBox, download, iconButton } from './ui.js';
@@ -155,6 +156,7 @@ let mendTimer;
 function mendSoon() {
   clearTimeout(mendTimer);
   mendTimer = setTimeout(async () => {
+    db.pruneScans(books.map((b) => b.id)).catch((e) => console.warn(e));
     const before = JSON.stringify(marks.map((m) => m.quote));
     for (const b of books) await mend(b).catch((e) => console.warn('Could not repair the text of highlights', e)); // tried again next time
     const idle = !document.querySelector('dialog[open]') && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName);
@@ -578,10 +580,27 @@ async function openBook(book, stage, onJump, study = false) {
   };
 
   if (content.pdf) {
-    const doc = await openPdf(content.pdf);
+    const doc = await openPdf(content.pdf), unread = new Set(); // unread: pages that may be scans and have not been read
+    const scanOf = async (n) => (await db.get('scans', `${book.id}/${n}`))?.items;
+    /** The words of page n if it is a scan, [] if not, null if no longer wanted. Kept, as reading takes seconds. */
+    const readScan = async (n, p, raw, wanted = () => true) => {
+      const known = await scanOf(n);
+      if (known) return known;
+      const items = isPicture(raw, await p.getOperatorList(), getPdfjs().OPS, p.view) ? await (await import('./ocr.js')).readPage(p, wanted) : [];
+      if (items) await db.putLocal('scans', { id: `${book.id}/${n}`, items });
+      return items;
+    };
     return {
       ...shared,
-      async text(n) { return plainText(await pageText(await doc.getPage(n))); },
+      async text(n) {
+        const text = plainText(await pageText(await doc.getPage(n)));
+        if (letters(text) >= FEW) return text;
+        const items = await scanOf(n);
+        if (items) unread.delete(n); else unread.add(n);
+        return items?.length ? textOf(items) : text;
+      },
+      unread,
+      async read(n, wanted) { const p = await doc.getPage(n); return readScan(n, p, plainText(await pageText(p)), wanted); },
       async show(n) {
         const mine = ++job;
         task?.cancel();
@@ -602,11 +621,35 @@ async function openBook(book, stage, onJump, study = false) {
         try { await task.promise; } catch (e) { if (e?.name === 'RenderingCancelledException') return; throw e; }
         if (mine !== job) return;
         const t = await pageText(p).catch((e) => { console.warn('No text on this page', e); return { content: { items: [], styles: {}, lang: null }, raw: '', items: [], fix: null }; }); // still readable as a picture
-        await new (getPdfjs().TextLayer)({ textContentSource: t.content, container: words, viewport: p.getViewport({ scale: width / base.width }) }).render();
+        let scan = letters(t.raw) < FEW ? await scanOf(n) : [];
+        if (scan?.length) fill(words, scan, base);
+        else await new (getPdfjs().TextLayer)({ textContentSource: t.content, container: words, viewport: p.getViewport({ scale: width / base.width }) }).render();
         if (mine !== job) return;
         stage.replaceChildren(wrap);
         stage.scrollTo(0, 0);
-        attach({ page: n, wrap, text: words, root: document, canvas, around: (at, quote) => describe(p, t, at, quote) });
+        attach({ page: n, wrap, text: words, root: document, canvas, around: (at, quote) => (scan?.length ? describeScan(scan, at, base) : describe(p, t, at, quote)) });
+        if (scan) return;
+        const note = h('div', { class: 'reading', role: 'status' }), here = () => mine === job;
+        const read = async () => {
+          const first = !(await db.keys('scans')).length;
+          const slow = setTimeout(() => { if (here()) { note.replaceChildren(`Reading the words on this page…${first ? ' The first time takes longer.' : ''}`); wrap.append(note); } }, 400);
+          try {
+            const found = await readScan(n, p, t.raw, here);
+            if (!here()) return;
+            if (found?.length) { fill(words, found, base); scan = found; hand.layer.draw(); }
+            note.remove();
+          } catch (e) {
+            if (!here()) return;
+            console.error(e);
+            note.replaceChildren('Could not read the words on this page. ', h('button', { class: 'link', type: 'button', onclick: read }, 'Try again'));
+            wrap.append(note);
+            return;
+          } finally { clearTimeout(slow); }
+          if (n >= doc.numPages) return; // have the next page ready
+          const q = await doc.getPage(n + 1), raw = plainText(await pageText(q));
+          if (letters(raw) < FEW && here()) await readScan(n + 1, q, raw, here);
+        };
+        read().catch((e) => console.warn('The next page was not read', e));
       },
       close() { job++; hand?.destroy(); task?.cancel(); doc.loadingTask.destroy(); },
     };
@@ -730,7 +773,7 @@ async function readView(book, mine, at, markId) {
   const prevBtn = h('button', { onclick: () => prev() }, '‹ Prev'), nextBtn = h('button', { onclick: () => next() }, 'Next ›');
   bar.append(prevBtn, input, h('span', { class: 'muted' }, `/ ${book.total}`), nextBtn, addBtn);
   if (state.isPdf) tools.append(iconButton('area', 'Highlight an area', () => view.toggleArea()));
-  tools.append(iconButton('menu', 'Contents, highlights and search', () => hl.panel({ book, toc: view.toc, searchText: view.text, changed: view.redrawMarks,
+  tools.append(iconButton('menu', 'Contents, highlights and search', () => hl.panel({ book, toc: view.toc, searchText: view.text, unread: view.unread, readPage: view.read, changed: view.redrawMarks,
     jump: (p, anchor, mark) => { target = mark; if (p === n) draw(anchor); else jump(p, anchor); } })));
 
   const refresh = () => {

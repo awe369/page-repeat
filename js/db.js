@@ -9,6 +9,7 @@ const STORES = {
   log: { keyPath: 'id' },
   marks: { keyPath: 'id' },    // highlights: page, start/end/text or box/img, color, style, note; for flashcards: pre, post, blanks, look, skip
   flash: { keyPath: 'id' },    // schedule of a highlight's flashcard, from its first answer on; same id as the highlight
+  scans: { keyPath: 'id' },    // this device only: the words read from a scanned page, id 'book id/page', see scan.js
   kv: { keyPath: 'key' },      // 'settings', and for this device only 'sync' and 'contexts'
   tomb: { keyPath: 'key' },    // deleted records, so sync can delete them elsewhere
 };
@@ -18,7 +19,7 @@ export const events = { blocked() {}, changed() {} };
 let opening;
 function open() {
   opening ??= new Promise((resolve, reject) => {
-    const r = indexedDB.open('page-repeat', 5); // 1: first release, 2: decks, 3: sync, 4: highlights, 5: flashcards
+    const r = indexedDB.open('page-repeat', 6); // 1: first release, 2: decks, 3: sync, 4: highlights, 5: flashcards, 6: scans
     r.onupgradeneeded = () => {
       for (const [n, o] of Object.entries(STORES)) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, o);
     };
@@ -85,6 +86,15 @@ export async function removeLocal(s, key) {
   const done = finished(tx);
   tx.objectStore(s).delete(key);
   return done;
+}
+
+/** Forgets the scanned pages of files that are gone. */
+export async function pruneScans(bookIds) {
+  const alive = new Set(bookIds), old = (await keys('scans')).filter((k) => !alive.has(k.split('/')[0]));
+  if (!old.length) return;
+  const tx = (await open()).transaction('scans', 'readwrite'), done = finished(tx);
+  old.forEach((k) => tx.objectStore('scans').delete(k));
+  await done;
 }
 
 /** Merge a remote copy into this one in a single transaction. Returns {merged, changed}. */

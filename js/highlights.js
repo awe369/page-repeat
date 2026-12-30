@@ -301,8 +301,8 @@ export function library(scope, onScope) {
 }
 
 // ---------- side panel in the reader ----------
-/** tabs: contents, highlights, search. jump(page, anchor, mark) */
-export function panel({ book, toc, jump, searchText, changed }) {
+/** tabs: contents, highlights, search. jump(page, anchor, mark). unread: after a search, the scanned pages it could not look into; readPage(page, wanted) */
+export function panel({ book, toc, jump, searchText, unread, readPage, changed }) {
   const body = h('div', { class: 'panelbody' });
   let run = 0;
   const go = (...a) => { d.close(); jump(...a); };
@@ -335,7 +335,18 @@ export function panel({ book, toc, jump, searchText, changed }) {
           }
           if (p % 5 === 0) info.textContent = `Searching page ${p} of ${book.total}…`;
         }
-        info.textContent = n >= 200 ? 'First 200 results' : n ? plural(n, 'result') : 'Nothing found. Scanned pages have no text to search.';
+        info.textContent = n >= 200 ? 'First 200 results' : n ? plural(n, 'result') : 'Nothing found.';
+        if (n < 200 && unread?.size) {
+          const pages = [...unread].sort((a, b) => a - b), some = plural(pages.length, 'scanned page');
+          info.append(` ${some} not read yet. `, h('button', { class: 'link', type: 'button', onclick: safe(async () => {
+            for (const [i, p] of pages.entries()) {
+              info.textContent = `Reading scanned page ${i + 1} of ${pages.length}. Keep this open…`;
+              await readPage(p, () => mine === run && d.open);
+              if (mine !== run || !d.open) return;
+            }
+            q.dispatchEvent(new Event('input'));
+          }) }, pages.length > 1 ? 'Read them now' : 'Read it now'));
+        }
       }), 250); });
       setTimeout(() => q.focus());
       return [q, info, res];

@@ -5,4 +5,4 @@
 - @cantoo/pdf-lib 2.11.1 — MIT
 - legacy-font-converter 0.4.0 — MIT
 - tesseract.js 7.0.0, tesseract.js-core 7.0.0 — Apache-2.0
-- @tesseract.js-data/hin 1.0.0 (4.0.0_best_int) — MIT, data Apache-2.0
+- @tesseract.js-data/hin and /eng 1.0.0 (4.0.0_best_int) — MIT, data Apache-2.0

@@ -1,11 +1,26 @@
-// Reads Hindi from the picture of a PDF page, on this device. Loaded only for PDFs whose own text has letters missing.
+// Reads text from the picture of a PDF page, on this device. Loaded only for scanned pages and for Hindi with letters missing.
 import { join } from './hindi.js';
+import { fuse, toItems } from './scan.js';
 
 const at = (p) => new URL(`../vendor/tesseract/${p}`, import.meta.url).href;
-let worker, last = Promise.resolve();
-const reader = () => (worker ??= import('../vendor/tesseract/tesseract.esm.min.js')
-  .then((m) => (m.createWorker || m.default.createWorker)('hin', 1, { workerPath: at('worker.min.js'), corePath: at('tesseract-core-simd-lstm.wasm.js'), langPath: at('.').replace(/\/$/, ''), workerBlobURL: false, cacheMethod: 'none' }))
-  .catch((e) => { worker = null; throw e; }));
+let worker, speaks = '', last = Promise.resolve();
+/** lang: 'hin' or 'eng', fetched when first needed. mode: 3 finds columns and paragraphs, 6 takes the picture as one block. */
+async function recognize(canvas, lang, mode) {
+  worker ??= import('../vendor/tesseract/tesseract.esm.min.js')
+    .then((m) => (m.createWorker || m.default.createWorker)(lang, 1, { workerPath: at('worker.min.js'), corePath: at('tesseract-core-simd-lstm.wasm.js'), langPath: at('.').replace(/\/$/, ''), workerBlobURL: false, cacheMethod: 'none' }))
+    .then((w) => { speaks = lang; return w; });
+  try {
+    const w = await worker;
+    if (speaks !== lang) { speaks = ''; await w.reinitialize(lang, 1); speaks = lang; }
+    await w.setParameters({ tessedit_pageseg_mode: String(mode) });
+    return (await w.recognize(canvas, {}, { blocks: true, text: false })).data;
+  } catch (e) { // offline before the first use, for example: start afresh next time
+    const old = worker;
+    worker = null;
+    old.then((w) => w.terminate()).catch(() => {});
+    throw e instanceof Error ? e : new Error(String(e));
+  }
+}
 
 /** The lines of a page: [{ from, to, left, right, base, size }], in raw characters and PDF units. */
 function linesOf(items) {
@@ -42,7 +57,7 @@ async function read(page, items, fix, { start, end }) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(w * scale); canvas.height = Math.ceil(tall * scale);
   await page.render({ canvas, background: '#fff', viewport: page.getViewport({ scale, offsetX: -left * scale, offsetY: -top * scale }) }).promise;
-  const { data } = await (await reader()).recognize(canvas, {}, { blocks: true, text: false });
+  const data = await recognize(canvas, 'hin', 6);
   const seen = (data.blocks || []).flatMap((b) => b.paragraphs).flatMap((p) => p.lines).flatMap((l) => l.words);
 
   const out = new Map(lines.map((l, i) => [i, null]));
@@ -84,3 +99,56 @@ async function read(page, items, fix, { start, end }) {
 
 /** One page at a time: phones have little memory. */
 export const readWords = (...args) => (last = last.catch(() => {}).then(() => read(...args)));
+
+/** Evens out shadows and yellowed paper: every part of the page is compared with the paper around it. */
+function flatten(canvas) {
+  const c = canvas.getContext('2d', { willReadFrequently: true }), { width: w, height: h } = canvas, img = c.getImageData(0, 0, w, h), d = img.data;
+  const T = Math.max(24, Math.round(w / 48)), nx = Math.ceil(w / T), ny = Math.ceil(h / T), paper = new Float32Array(nx * ny);
+  const grey = new Uint8Array(w * h);
+  for (let i = 0, k = 0; i < grey.length; i++, k += 4) grey[i] = (d[k] * 77 + d[k + 1] * 150 + d[k + 2] * 29) >> 8;
+  for (let ty = 0; ty < ny; ty++) for (let tx = 0; tx < nx; tx++) {
+    const count = new Uint32Array(256);
+    let n = 0;
+    for (let y = ty * T; y < Math.min(h, (ty + 1) * T); y += 2) for (let x = tx * T; x < Math.min(w, (tx + 1) * T); x += 2) { count[grey[y * w + x]]++; n++; }
+    let v = 255;
+    for (let left = n * 0.15; v > 0 && (left -= count[v]) > 0;) v--;
+    paper[ty * nx + tx] = v;
+  }
+  const least = Math.max(...paper) * 0.4; // a dark picture stays dark
+  const at_ = (x, y) => Math.max(least, paper[Math.min(ny - 1, Math.max(0, y)) * nx + Math.min(nx - 1, Math.max(0, x))]);
+  for (let y = 0; y < h; y++) {
+    const fy = (y + 0.5) / T - 0.5, y0 = Math.floor(fy), v = fy - y0;
+    for (let tx = -1; tx < nx; tx++) {
+      const a = at_(tx, y0) * (1 - v) + at_(tx, y0 + 1) * v, b = at_(tx + 1, y0) * (1 - v) + at_(tx + 1, y0 + 1) * v;
+      const from = Math.max(0, Math.ceil((tx + 0.5) * T - 0.5)), to = Math.min(w, Math.ceil((tx + 1.5) * T - 0.5));
+      for (let x = from; x < to; x++) {
+        const k = (y * w + x) * 4;
+        d[k] = d[k + 1] = d[k + 2] = Math.min(255, grey[y * w + x] * 250 / (a + (b - a) * ((x + 0.5) / T - 0.5 - tx)));
+      }
+    }
+  }
+  c.putImageData(img, 0, 0);
+}
+
+async function readAll(page, wanted) {
+  if (!wanted()) return null;
+  const base = page.getViewport({ scale: 1 }), viewport = page.getViewport({ scale: Math.min(2600 / base.width, Math.sqrt(6e6 / (base.width * base.height))) });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+  await page.render({ canvas, background: '#fff', viewport }).promise;
+  flatten(canvas);
+  const lines = (data) => (data.blocks || []).flatMap((b) => b.paragraphs).flatMap((p) => p.lines)
+    .map((l) => ({ base: l.baseline, words: l.words.map((w) => ({ text: w.text, sure: w.confidence, ...w.bbox })) }));
+  const eng = await recognize(canvas, 'eng', 3);
+  let found = lines(eng);
+  const all = found.flatMap((l) => l.words);
+  if (all.length && all.reduce((n, w) => n + w.sure * w.text.length, 0) / all.reduce((n, w) => n + w.text.length, 0) < 78) { // English pages reach about 92, Hindi ones 30
+    if (!wanted()) return null;
+    found = fuse(found, lines(await recognize(canvas, 'hin', 3)));
+  }
+  const out = toItems(found, canvas.width, canvas.height);
+  canvas.width = 0; // phones free the memory at once
+  return out;
+}
+/** All words of a scanned page, see scan.js, or null if no longer wanted() when its turn comes. */
+export const readPage = (page, wanted = () => true) => (last = last.catch(() => {}).then(() => readAll(page, wanted)));
