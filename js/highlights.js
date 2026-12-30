@@ -121,7 +121,7 @@ export function attach({ book, page, wrap, text, root, canvas, study, around }) 
     document.getSelection().removeAllRanges();
     layer.draw();
     if (m.color !== markColor) await app.saveSettings({ markColor: m.color });
-    const mended = isPdf && m.quote && m.v < 3 ? app.mend(m).catch((e) => console.warn('Could not read this text', e)) : null;
+    const mended = isPdf && m.quote && m.v < 4 ? app.mend(m).catch((e) => console.warn('Could not read this text', e)) : null;
     if (thenNote) editNote(m, layer.draw, true, mended);
   });
 
@@ -225,7 +225,7 @@ export function editNote(m, changed = () => {}, typing = true, mended = null) {
   mended?.then(() => { if (d.open && !fixing) { own = null; paint(); } });
   const save = safe(async () => {
     const typed = fixing?.value.trim();
-    if (typed && typed !== m.quote) { Object.assign(m, { raw: m.raw || m.quote, quote: typed, v: 3, read: false }); own = null; }
+    if (typed && typed !== m.quote) { Object.assign(m, { raw: m.raw || m.quote, quote: typed, v: 4, read: false }); own = null; }
     Object.assign(m, { note: note.value.trim(), color, skip: !ask.checked, blanks: own?.length ? own : undefined,
       look: pdf && page.checked !== !!app.full(m).scan ? (page.checked ? 'page' : 'text') : undefined });
     await app.save(m); d.close(); changed();

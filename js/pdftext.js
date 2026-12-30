@@ -15,16 +15,16 @@ export async function pageText(page) {
 }
 export const plainText = (t) => t.items.map((x) => x.str).join('');
 
-/** What to save with a highlight at raw characters start to end: { quote, pre, post, v } and, if the text was repaired, raw. v 3: nothing left to do. */
+/** What to save with a highlight at raw characters start to end: { quote, pre, post, v } and, if the text was repaired, raw. v 4: nothing left to do (3: repaired before the NCERT font was read right). */
 export function describe(page, t, range, was) {
   const at = t.fix ? place(t.raw, t.fix.words, range) : range;
-  if (!at) return { pre: '', post: '', v: 3 };
+  if (!at) return { pre: '', post: '', v: 4 };
   const out = around(pdfPieces(t.items), at), fonts = new Set();
   const quote = t.fix ? passage(t.items, at) : was;
   let n = 0;
   for (const x of t.content.items) { if (x.str && n < range.end && n + x.str.length > range.start) fonts.add(typeface(page, x.fontName)); n += x.str.length; }
   const scan = t.fix ? t.fix.broken : unreadable(out.pre + quote + out.post, t.raw, [...fonts]);
-  return { ...out, ...(quote && quote !== was && { quote, raw: was }), v: t.fix?.broken ? 2 : 3, ...(scan && { scan: true }) };
+  return { ...out, ...(quote && quote !== was && { quote, raw: was }), v: t.fix?.broken ? 2 : 4, ...(scan && { scan: true }) };
 }
 
 /** The same with missing letters read from the picture. The flashcard keeps showing the page, as a reading can be wrong. */

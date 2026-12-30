@@ -8,17 +8,30 @@ const FONTS = [[/walkman.*chanakya.*905/i, 'walkman-chanakya-905'], [/kruti/i, '
 const OTHER = /walkman|chanakya|shusha|akruti|shree-?(dev|lipi)|dvb?w?-?tt|aps-|kundli|naidunia/i; // old Hindi fonts without a table
 const DEVA = /[\u0900-\u097f]/;
 const C = '[\\u0915-\\u0939\\u0958-\\u095f]\\u093c?', CLUSTER = `${C}(?:्${C})*`, SIGNS = '[\\u093e-\\u094c\\u0900-\\u0903]';
-const tidy = (s) => s.normalize('NFC').replace(/\u00ad/g, '');
+const tidy = (s) => s.normalize('NFC').replace(/\u00ad/g, '').replace(/आॅ/g, 'ऑ').replace(/ाॅ/g, 'ॉ');
 
 /** Not a possible Hindi word: a sign without its letter, signs that exclude each other, or no letter at all. */
 const WRONG = new RegExp(`(^|[^\\p{L}\\p{M}\u200c\u200d])\\p{M}|[ािीुूृेैोौ]{2}|्[ािीुूृेैोौंँ]|[\\0-\\x08\\x0e-\\x1f\\ufffd\\ue000-\\uf8ff]|[\u0900-\u097f][\u00a1-\u024f]|[\u00a1-\u024f][\u0900-\u097f]`, 'u');
 export const wrong = (word) => WRONG.test(word);
 
+// Codes of the NCERT font that the table lacks or has wrong, checked against the pages of NCERT books. A letter here is what it draws:
+// "f" the sign of i, "Z" the r on top, "a" the dot, "Q" the tail that makes ka out of va, and pha out of pa.
+const HALF = `["'.?CDEFHILOPRTUXY[{}¶¸ºè÷]`, NEXT = `((?:${HALF}(?!k))*(?:${HALF}k|[^\\s\\x00-\\x1f])\\+?z?)`;
+const NCERT = [[/”k/g, 't+'], [/”/g, 'T+'], [/Ü(?=k)/g, "'"], [/([aAZ¡])`/g, '`$1'], [/±/g, 'Za'], [/èk/g, '/'],
+  [new RegExp(`¯${NEXT}`, 'g'), 'f$1a'], [new RegExp(`£${NEXT}`, 'g'), 'f$1Z'], [new RegExp(`²${NEXT}`, 'g'), 'f$1Za'],
+  [/ç\+Q/g, 'I+kzQ'], [/ç/g, 'iz'], [/Ñ/g, '—'], [/Ï/g, 'lz'], [/jQ/g, '#'], [/êð/g, 'ê'], [/([[T])\+k/g, '$1k+'], [/X\+k/g, 'x+'], [/Ô/g, 'î'], [/Â/g, 'Uu'], [/Å/g, 'ऊ'],
+  [/(?:o|Ok)([zZqwsSa`¡W~]*)Q/g, 'd$1'], [/(?:O\+k|o\+)([zZqwsSa`¡W~]*)Q/g, 'd+$1'], [/(?:I\+k|i\+)([zZqwsSa`¡W~]*)Q/g, 'फ़$1'], [/i([zZqwsSa`¡W~]+)Q/g, 'फ$1'], [/iQ/g, 'फ'],
+  [/_/g, ';;']];
 const old = (font, s) => {
   const id = FONTS.find(([re]) => re.test(font))?.[1];
   if (!id) return null;
   // Symbol fonts put their codes at U+F000
-  return tidy(convert(s.replace(/[\uf020-\uf0ff]/g, (c) => new TextDecoder('windows-1252').decode(Uint8Array.of(c.charCodeAt(0) & 255))), { from: id, to: 'unicode' }));
+  s = s.replace(/[\uf020-\uf0ff]/g, (c) => new TextDecoder('windows-1252').decode(Uint8Array.of(c.charCodeAt(0) & 255)));
+  if (id !== FONTS[0][1]) return tidy(convert(s, { from: id, to: 'unicode' }));
+  for (const [re, to] of NCERT) s = s.replace(re, to);
+  return tidy(convert(s, { from: id, to: 'unicode' })).replace(/यय$|यय(?=\s)/g, ';').replace(/μ/g, '–').replace(/‘‘/g, '“').replace(/’’/g, '”')
+    .replace(/(^|\s)ः|(?<=[\u093e-\u094c])ः(?!\p{L})/gu, '$1:').replace(/ं([\u093e-\u094c]+)/g, '$1ं')
+    .replace(/([\u0900-\u0903\u093e-\u094c])\1+/g, '$1').replace(/ाे/g, 'ो').replace(/ाै/g, 'ौ'); // signs set twice, or in two parts
 };
 
 /** Signs from the place where they are drawn to the place where they are typed. */

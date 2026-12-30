@@ -18,6 +18,10 @@ test('the typed words of the PDF are used, with the spaces between them', () => 
 test('old fonts', () => {
   assert.equal(show([it('Hkkjr dk lafo/kku 26 tuojh gSA')], 'ABCDEF+Kruti Dev 010'), 'भारत का संविधान 26 जनवरी है।');
   assert.equal(show([it('½f"k iQy [kkrs')], 'Walkman-Chanakya905Normal'), 'ऋषि फल खाते');
+  // As the 2026-27 NCERT books have it
+  for (const [code, word] of [['osQ', 'के'], ['dasæh;', 'केंद्रीय'], ['lokZfèkd', 'सर्वाधिक'], ['Ük`axkj', 'शृंगार'], ['¯gnqLrku', 'हिंदुस्तान'], ['çfr¯cfcr', 'प्रतिबिंबित'], ['fu£er', 'निर्मित'],
+    ['laLÑfr', 'संस्कृति'], ['Åij', 'ऊपर'], ['”k:jh', 'ज़रूरी'], ['O+kQkuwu', 'क़ानून'], ['I+kzQkalhlh', 'फ़्रांसीसी'], ['Ïksr', 'स्रोत'], ['jQudrk', 'रुनकता'], ['oko~Qpkrq;Z', 'वाक्चातुर्य'], ['vr%', 'अतः'],
+    ['fy[kk%', 'लिखा:'], ['Fkh_', 'थी;'], ['la?k"kks±', 'संघर्षों'], ['[+kcj', 'ख़बर'], ['X+kjhch', 'ग़रीबी'], ['oqQ²iLdh', 'कुर्पिंस्की'], ['essa', 'में'], ['yksxkas', 'लोगों'], ['lkWj;w', 'सॉरयू']]) assert.equal(show([it(code)], 'YBFLMG+Walkman-Chanakya905Normal'), word.normalize('NFC'));
   assert.equal(repair([it('Hkkjr')], () => 'Shusha').picture, true);
 });
 test('a word without its comma', () => {

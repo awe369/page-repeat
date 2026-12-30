@@ -53,7 +53,7 @@ PDF, EPUB, Word, HTML, TXT: sabmein chalta hai. Shabd select karo aur rang chuno
 - **Scanned PDF ya diagram:** upar box wale icon se us hisse par box kheecho; wo picture ki tarah save hota hai.
 - **Khud ka test:** revision mein aankh wala icon dabao. Saare highlights dhak jaate hain; pehle yaad karo, phir tap karke check karo.
 - **Hindi PDF ka toota text:** app use khud theek karta hai, purane highlights mein bhi. List, export, copy aur flashcards mein sahi shabd aate hain.
-  - Chrome, Google Docs ya LibreOffice se bani PDF, aur Kruti Dev, DevLys, Chanakya, Walkman Chanakya 905 font: seedha PDF ke andar se.
+  - Chrome, Google Docs ya LibreOffice se bani PDF, aur Kruti Dev, DevLys, Chanakya, Walkman Chanakya 905 (NCERT) font: seedha PDF ke andar se.
   - Jin PDF mein akshar hi gayab hain (jaise Word se bani kai PDF) ya font anjaan hai: page ki tasveer se padha jaata hai, aapke hi device par. Pehli baar lagbhag 5 MB download hota hai. Aise highlight ke neeche *may have mistakes* likha hota hai.
   - Galti dikhe to pencil dabakar **Correct the text** se theek karo.
 - **Highlights tab:** sab ek jagah, search, rang aur deck/file ka filter. Quote par tap karo to wahi page khulta hai.

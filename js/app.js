@@ -97,7 +97,7 @@ function flashIn(list) {
   return F.plan(marks.filter((m) => ids.has(m.bookId) && F.isCard(m)), flash, { today: t, room, card: firstCard });
 }
 const flashCount = (list) => { const { fresh, learn, due } = flashIn(list); return fresh.length + learn.length + due.length; };
-const full = (m) => (m.v >= 3 ? m : { ...m, ...contexts[m.id] });
+const full = (m) => (m.v >= 4 ? m : { ...m, ...contexts[m.id] });
 /** Works out the words around an older highlight, and others with it. Kept on this device only, so it never competes with an edit made elsewhere. */
 async function improve(mark, book) {
   if (mark.v || !mark.quote || contexts[mark.id]) return;
@@ -115,7 +115,7 @@ async function keepContexts(found) {
 
 // ---------- broken text of PDFs, see pdftext.js ----------
 let mending = Promise.resolve();
-const unmended = (b, page) => marks.filter((m) => m.bookId === b.id && m.quote && !(m.v >= 3) && !contexts[m.id]?.done && (!page || m.page === page));
+const unmended = (b, page) => marks.filter((m) => m.bookId === b.id && m.quote && !(m.v >= 4) && m.read !== false && !contexts[m.id]?.done && (!page || m.page === page));
 /** Repairs the saved words of highlights, of one page or the whole file. quick: without reading pictures, which takes seconds. */
 function mend(book, page, quick = false) {
   if (book?.type !== 'pdf' || !unmended(book, page).length) return Promise.resolve();
@@ -132,9 +132,9 @@ function mend(book, page, quick = false) {
           const r = describe(p, t, at, was);
           // Text that was fine stays as it is, so that an Anki deck made from it does not get second copies
           if (!t.fix) { local[m.id] = m.v ? { done: true } : { pre: r.pre, post: r.post, ...(r.scan && { scan: true }), done: true }; continue; }
-          if (m.v && r.v >= 3 && !r.quote && r.pre === m.pre && r.post === m.post && !r.scan === !m.scan) { local[m.id] = { done: true }; continue; }
-          if (r.v >= 3 || !m.v) await patch(m, r);
-          if (r.v < 3 && !quick) await patch(m, await describeRead(p, t, at, was));
+          if (m.v && r.v >= 4 && (r.quote || was) === m.quote && r.pre === m.pre && r.post === m.post && !r.scan === !m.scan) { local[m.id] = { done: true }; continue; }
+          if (r.v >= 4 || !m.v) await patch(m, r);
+          if (r.v < 4 && !quick) await patch(m, await describeRead(p, t, at, was));
         }
         if (Object.keys(local).length) await keepContexts(local);
         p.cleanup();

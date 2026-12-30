@@ -1,5 +1,5 @@
 // Network first, cache as fallback: updates arrive at once, and the app still opens offline.
-const CACHE = 'page-repeat-v10';
+const CACHE = 'page-repeat-v11';
 const SHELL = ['./', 'style.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
   'js/app.js', 'js/db.js', 'js/scheduler.js', 'js/importers.js', 'js/paginate.js', 'js/merge.js', 'js/sync.js', 'js/ui.js', 'js/marks.js', 'js/highlights.js', 'js/flashcards.js', 'js/flashview.js', 'js/context.js', 'js/hindi.js', 'js/pdftext.js', 'js/ocr.js', 'js/export.js', 'js/pdfmarks.js', 'js/bookepub.js', 'js/bookdocx.js', 'js/bookhtml.js', 'js/booktxt.js', 'js/place.js', 'js/epubfile.js', 'js/pages.js', 'js/card.js',
   'vendor/purify.min.js', 'vendor/jszip.min.js', 'vendor/pdf-lib.min.js', 'vendor/mammoth.browser.min.js', 'vendor/legacy-font-converter.js',
